@@ -176,7 +176,7 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    if (const fastpath::OptiFlagHandle *handle = findCachedHandle(flag); handle != nullptr) {
+    if (const auto handle = findCachedHandle(flag); handle.has_value()) {
         return m_snapshotStore->isEnabledOpti(*handle, context, defaultValue);
     }
     return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
@@ -185,6 +185,9 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
 fastpath::OptiFlagHandle UnleashClientOpti::bindFlag(std::string_view flag) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return {};
+    }
+    if (const auto cached = findCachedHandle(flag); cached.has_value()) {
+        return *cached;
     }
     return m_snapshotStore->bindFlag(flag);
 }
@@ -236,26 +239,26 @@ void UnleashClientOpti::rebuildFlagHandleCache() {
     std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(cache)));
 }
 
-const fastpath::OptiFlagHandle *UnleashClientOpti::findCachedHandle(std::string_view flag) const {
+std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std::string_view flag) const {
     const auto cache = std::atomic_load(&m_flagHandleCache);
     if (!cache || cache->empty()) {
-        return nullptr;
+        return std::nullopt;
     }
     thread_local std::string lookupKey;
     lookupKey.assign(flag.data(), flag.size());
     const auto handleIt = cache->find(lookupKey);
     if (handleIt == cache->end()) {
-        return nullptr;
+        return std::nullopt;
     }
-    return &handleIt->second;
+    return handleIt->second;
 }
 
 bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    const fastpath::OptiFlagHandle *handle = findCachedHandle(flag);
-    if (handle == nullptr) {
+    const auto handle = findCachedHandle(flag);
+    if (!handle.has_value()) {
         return false;
     }
     return m_snapshotStore->isEnabledOpti(*handle, publisherId);
@@ -266,8 +269,8 @@ bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view pu
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    const fastpath::OptiFlagHandle *handle = findCachedHandle(flag);
-    if (handle == nullptr) {
+    const auto handle = findCachedHandle(flag);
+    if (!handle.has_value()) {
         return false;
     }
     return m_snapshotStore->isEnabledOpti(*handle, publisherId, campaignId);

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -86,7 +87,7 @@ public:
 
     /**
      * @brief AdServer API: flag name + pub/camp; uses internal handle cache (one map lookup).
-     * Slightly slower than the @ref OptiFlagHandle overload; no caller-side @ref bindFlag.
+     * Unknown flag names fail closed (@c false). Slightly slower than the @ref OptiFlagHandle overload.
      */
     bool isEnabledOpti(std::string_view flag, std::string_view publisherId,
                        std::string_view campaignId) const;
@@ -100,7 +101,7 @@ private:
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
     void rebuildFlagHandleCache();
-    [[nodiscard]] const fastpath::OptiFlagHandle *findCachedHandle(std::string_view flag) const;
+    [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
 
     using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
 
