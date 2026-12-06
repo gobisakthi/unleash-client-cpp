@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -49,6 +50,21 @@ struct FlagEval {
     bool enabled = false;
 };
 
+/**
+ * @brief Pre-resolved feature id for the lock-free hot path (no per-call flag name lookup).
+ *
+ * Obtain from @ref SnapshotStore::bindFlag or @ref UnleashClientOpti::bindFlag after init.
+ * After a configuration refresh, @ref snapshotGeneration no longer matches; re-bind handles.
+ */
+struct OptiFlagHandle {
+    static constexpr std::uint32_t kInvalidId = UINT32_MAX;
+
+    std::uint32_t id = kInvalidId;
+    std::uint32_t snapshotGeneration = 0;
+
+    [[nodiscard]] bool valid() const { return id != kInvalidId; }
+};
+
 /// Immutable index built from Unleash feature JSON; safe to read concurrently after publication.
 struct FeatureIndex {
     struct CompiledFlag {
@@ -56,11 +72,18 @@ struct FeatureIndex {
         std::vector<StrategyRule> strategies;
     };
 
-    using FlagMap = std::unordered_map<std::string, CompiledFlag, StringHash, std::equal_to<std::string>>;
+    using FlagIdMap = std::unordered_map<std::string, std::uint32_t, StringHash, std::equal_to<std::string>>;
 
-    FlagMap flags;
+    std::uint32_t snapshotGeneration = 0;
+    std::vector<CompiledFlag> flagsById;
+    FlagIdMap flagNameToId;
+
+    [[nodiscard]] std::optional<std::uint32_t> flagIdForName(std::string_view flagName) const;
 
     [[nodiscard]] FlagEval evaluate(std::string_view flagName, const Context &context,
+                                    std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    [[nodiscard]] FlagEval evaluate(OptiFlagHandle handle, const Context &context,
                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 };
 
@@ -81,6 +104,20 @@ public:
 
     [[nodiscard]] bool isEnabledOpti(std::string_view flagName, const Context &context, bool defaultValue) const;
 
+    /** @brief Resolves @p flagName once against the active snapshot (string lookup; not on hot path). */
+    [[nodiscard]] OptiFlagHandle bindFlag(std::string_view flagName) const;
+
+    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, const Context &context) const;
+
+    /**
+     * @brief Handle-based evaluation; invalid or stale handles fail closed (@c false).
+     * @p defaultValue is ignored (handles always refer to a bound flag).
+     */
+    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, const Context &context, bool defaultValue) const;
+
+    /** @brief Generation of the active snapshot; re-bind when it changes after refresh. */
+    [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
+
     [[nodiscard]] std::shared_ptr<const FeatureIndex> activeIndex() const;
 
 private:
@@ -89,6 +126,7 @@ private:
     std::array<std::shared_ptr<const FeatureIndex>, 2> m_snapshots{};
     std::atomic<std::uint32_t> m_active{0};
     mutable std::atomic<std::uint64_t> m_rolloutInvocationSalt{0};
+    std::atomic<std::uint32_t> m_snapshotGeneration{0};
     std::mutex m_updateMutex;
 };
 

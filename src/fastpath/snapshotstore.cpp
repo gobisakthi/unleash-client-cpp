@@ -184,20 +184,13 @@ StrategyRule ruleFromStrategy(const nlohmann::json &strategyValue, const nlohman
 
 thread_local std::string t_stickinessKey;
 
-}  // namespace
-
-FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &context,
-                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
-    const auto flagIt = flags.find(std::string(flagName));
-    if (flagIt == flags.end()) {
-        return {};
-    }
+[[nodiscard]] FlagEval evaluateCompiled(const FeatureIndex::CompiledFlag &compiled, const Context &context,
+                                          std::atomic<std::uint64_t> &rolloutInvocationSalt) {
     FlagEval result;
     result.known = true;
-    if (!flagIt->second.enabled) {
+    if (!compiled.enabled) {
         return result;
     }
-    const auto &compiled = flagIt->second;
     if (compiled.strategies.empty()) {
         result.enabled = true;
         return result;
@@ -233,6 +226,34 @@ FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &contex
     return result;
 }
 
+}  // namespace
+
+std::optional<std::uint32_t> FeatureIndex::flagIdForName(std::string_view flagName) const {
+    const auto flagIt = flagNameToId.find(std::string(flagName));
+    if (flagIt == flagNameToId.end()) {
+        return std::nullopt;
+    }
+    return flagIt->second;
+}
+
+FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &context,
+                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    const auto flagId = flagIdForName(flagName);
+    if (!flagId || *flagId >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiled(flagsById[*flagId], context, rolloutInvocationSalt);
+}
+
+FlagEval FeatureIndex::evaluate(OptiFlagHandle handle, const Context &context,
+                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (!handle.valid() || handle.snapshotGeneration != snapshotGeneration ||
+        handle.id >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiled(flagsById[handle.id], context, rolloutInvocationSalt);
+}
+
 SnapshotStore::SnapshotStore() {
     auto empty = std::make_shared<FeatureIndex>();
     m_snapshots[0] = empty;
@@ -246,6 +267,7 @@ bool SnapshotStore::updateFromFeaturesJson(std::string_view featuresJson) {
     }
     std::lock_guard lock(m_updateMutex);
     const std::uint32_t passive = 1u - m_active.load(std::memory_order_relaxed);
+    built->snapshotGeneration = m_snapshotGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     m_snapshots[passive] = std::shared_ptr<const FeatureIndex>(built.release());
     m_active.store(passive, std::memory_order_release);
     return true;
@@ -266,6 +288,46 @@ bool SnapshotStore::isEnabledOpti(std::string_view flagName, const Context &cont
         return defaultValue;
     }
     return eval.enabled;
+}
+
+OptiFlagHandle SnapshotStore::bindFlag(std::string_view flagName) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return {};
+    }
+    const auto flagId = index->flagIdForName(flagName);
+    if (!flagId) {
+        return {};
+    }
+    return OptiFlagHandle{*flagId, index->snapshotGeneration};
+}
+
+bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, const Context &context) const {
+    return isEnabledOpti(handle, context, false);
+}
+
+bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, const Context &context, bool /*defaultValue*/) const {
+    if (!handle.valid()) {
+        return false;
+    }
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const FlagEval eval = index->evaluate(handle, context, m_rolloutInvocationSalt);
+    if (!eval.known) {
+        // Stale generation or out-of-range id after refresh — fail closed; re-bind handles.
+        return false;
+    }
+    return eval.enabled;
+}
+
+std::uint32_t SnapshotStore::activeSnapshotGeneration() const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    return index ? index->snapshotGeneration : 0;
 }
 
 std::shared_ptr<const FeatureIndex> SnapshotStore::activeIndex() const {
@@ -293,7 +355,21 @@ std::unique_ptr<FeatureIndex> SnapshotStore::parseFeaturesJson(std::string_view 
                             ruleFromStrategy(strategyEntry, featureSegments, segmentsMap));
                 }
             }
-            index->flags.emplace(feature["name"].get<std::string>(), std::move(compiled));
+            if (!feature.contains("name") || !feature["name"].is_string()) {
+                return;
+            }
+            const std::string flagName = feature["name"].get<std::string>();
+            if (flagName.empty()) {
+                return;
+            }
+            if (index->flagsById.size() >= OptiFlagHandle::kInvalidId) {
+                return;
+            }
+            const std::uint32_t flagId = static_cast<std::uint32_t>(index->flagsById.size());
+            if (!index->flagNameToId.emplace(flagName, flagId).second) {
+                return;
+            }
+            index->flagsById.push_back(std::move(compiled));
         };
         if (featuresNode.is_array()) {
             for (const auto &feature : featuresNode) {

@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace unleash {
@@ -54,6 +55,23 @@ public:
      * @return @c false when the client is not initialized.
      */
     bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
+
+    /**
+     * @brief Resolves a flag name to an integer handle (call once per flag after @ref initializeClient()).
+     * Re-bind after Unleash config refresh when @ref fastpath::OptiFlagHandle::snapshotGeneration is stale.
+     */
+    [[nodiscard]] fastpath::OptiFlagHandle bindFlag(std::string_view flag) const;
+
+    /** @brief Hot path: no flag name hash/alloc when using a @ref bindFlag handle. */
+    bool isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context) const;
+
+    /**
+     * @brief Same as handle overload; @p defaultValue is ignored (invalid/stale handles return @c false).
+     */
+    bool isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context, bool defaultValue) const;
+
+    /** @copydoc fastpath::SnapshotStore::activeSnapshotGeneration */
+    [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
 private:
     UnleashClientOpti(std::string name, std::string url);

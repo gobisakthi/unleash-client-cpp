@@ -181,6 +181,37 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
 }
 
+fastpath::OptiFlagHandle UnleashClientOpti::bindFlag(std::string_view flag) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return {};
+    }
+    return m_snapshotStore->bindFlag(flag);
+}
+
+bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context) const {
+    return isEnabledOpti(handle, context, false);
+}
+
+bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context,
+                                      bool defaultValue) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (context.environment.empty() && !m_environment.empty()) {
+        Context evalContext = context;
+        evalContext.environment = m_environment;
+        return m_snapshotStore->isEnabledOpti(handle, evalContext, defaultValue);
+    }
+    return m_snapshotStore->isEnabledOpti(handle, context, defaultValue);
+}
+
+std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    return m_snapshotStore->activeSnapshotGeneration();
+}
+
 bool UnleashClientOpti::loadFeaturesFromCache() {
     if (m_cacheFilePath.empty()) {
         return false;

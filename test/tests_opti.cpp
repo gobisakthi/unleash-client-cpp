@@ -175,6 +175,57 @@ TEST(SnapshotStoreOpti, InvalidJsonKeepsPreviousSnapshot) {
     EXPECT_EQ(before, store.isEnabledOpti("feature1", context));
 }
 
+TEST(SnapshotStoreOpti, BindFlagHandleMatchesNameLookup) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
+
+    const auto handle = store.bindFlag("feature1");
+    ASSERT_TRUE(handle.valid());
+
+    unleash::Context context = makePubCampContext("123", "456");
+    context.properties["request_id"] = "parity-check";
+    EXPECT_EQ(store.isEnabledOpti(handle, context), store.isEnabledOpti("feature1", context));
+    EXPECT_FALSE(store.isEnabledOpti(handle, makePubCampContext("999", "456")));
+}
+
+TEST(SnapshotStoreOpti, BindFlagInvalidForUnknownName) {
+    unleash::fastpath::SnapshotStore store;
+    store.updateFromFeaturesJson(kFeatureJson);
+    const auto handle = store.bindFlag("no-such-flag");
+    EXPECT_FALSE(handle.valid());
+    EXPECT_FALSE(store.isEnabledOpti(handle, makePubCampContext("123", "456"), true));
+}
+
+TEST(SnapshotStoreOpti, DuplicateFlagNameKeepsFirstDefinition) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(R"({
+      "features": [
+        {"name": "dup", "enabled": true, "strategies": []},
+        {"name": "dup", "enabled": false, "strategies": []}
+      ]
+    })"));
+    unleash::Context context;
+    EXPECT_TRUE(store.isEnabledOpti("dup", context));
+}
+
+TEST(SnapshotStoreOpti, StaleHandleAfterSnapshotRefresh) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
+    const auto handle = store.bindFlag("feature1");
+    ASSERT_TRUE(handle.valid());
+
+    unleash::Context context = makePubCampContext("123", "456");
+    context.properties["request_id"] = "sticky";
+
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
+    EXPECT_FALSE(store.isEnabledOpti(handle, context));
+
+    const auto rebound = store.bindFlag("feature1");
+    ASSERT_TRUE(rebound.valid());
+    EXPECT_NE(handle.snapshotGeneration, rebound.snapshotGeneration);
+    EXPECT_EQ(store.isEnabledOpti(rebound, context), store.isEnabledOpti("feature1", context));
+}
+
 TEST(SnapshotStoreOpti, HundredIterationsNonMatchingAlwaysDisabled) {
     unleash::fastpath::SnapshotStore store;
     store.updateFromFeaturesJson(kFeatureJson);
