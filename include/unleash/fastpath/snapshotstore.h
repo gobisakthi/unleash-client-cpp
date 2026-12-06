@@ -133,7 +133,8 @@ struct FeatureIndex {
  * @brief Lock-free readers, locked writer: double-buffered snapshots for the AdServer hot path.
  *
  * Supported: @c IN constraints (including merged @c segments), @c default and @c flexibleRollout
- * strategies. Rollout uses an internal per-invocation salt unless @c request_id is set in context.
+ * strategies. Partial rollout hashes a stickiness key; without @c request_id in @ref Context a per-thread
+ * invocation salt is used (pub/camp fast paths always use per-thread salt).
  */
 class UNLEASH_EXPORT SnapshotStore {
 public:

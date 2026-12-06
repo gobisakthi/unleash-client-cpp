@@ -2,6 +2,7 @@
 #include "unleash/context.h"
 #include "unleash/fastpath/snapshotstore.h"
 #include "unleash/unleashclientopti.h"
+#include "unleash/utils/murmur3hash.h"
 #include <atomic>
 #include <gtest/gtest.h>
 #include <memory>
@@ -227,6 +228,16 @@ TEST(SnapshotStoreOpti, SnapshotDenseIdStableAcrossRefresh) {
 
     ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
     EXPECT_TRUE(store.isFeatureEnabled(kSnapshotFeature1Id, context));
+}
+
+TEST(Murmur3Hash, JoinMatchesConcatenationForRolloutKeyShape) {
+    const std::string_view parts[] = {"adserver-test", ":", "123", ":", "456", std::string_view("\0\1\2\3\4\5\6\7", 8)};
+    std::string concat;
+    concat.reserve(64);
+    for (const std::string_view part : parts) {
+        concat.append(part);
+    }
+    EXPECT_EQ(unleash::normalizedMurmur3(concat), unleash::normalizedMurmur3Join(parts, std::size(parts)));
 }
 
 TEST(SnapshotStoreOpti, OptiFlagHandleStaleAfterRefresh) {

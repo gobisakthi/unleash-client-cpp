@@ -210,6 +210,17 @@ thread_local std::uint64_t t_rolloutInvocationSalt{0};
 
 constexpr std::size_t kMaxRolloutKeyParts = 32;
 
+/** @return Bucket value that never satisfies @c rollout <= 100 (fail closed on key build overflow). */
+[[nodiscard]] constexpr std::uint32_t rolloutStickinessBucketOverflow() { return 101; }
+
+[[nodiscard]] bool rolloutKeyAppend(std::string_view *parts, std::size_t &partCount, std::string_view part) {
+    if (partCount >= kMaxRolloutKeyParts) {
+        return false;
+    }
+    parts[partCount++] = part;
+    return true;
+}
+
 [[nodiscard]] std::uint64_t nextRolloutInvocationSalt() { return ++t_rolloutInvocationSalt; }
 
 void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
@@ -224,36 +235,57 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
                                                            bool includePublisher, bool includeCampaign) {
     std::string_view parts[kMaxRolloutKeyParts];
     std::size_t partCount = 0;
-    parts[partCount++] = rule.groupId;
+    if (!rolloutKeyAppend(parts, partCount, rule.groupId)) {
+        return rolloutStickinessBucketOverflow();
+    }
     for (const auto &constraint : rule.constraints) {
-        parts[partCount++] = std::string_view(":", 1);
-        parts[partCount++] = targetingValue(constraint.slot, publisherId, campaignId, includePublisher,
-                                            includeCampaign);
+        if (!rolloutKeyAppend(parts, partCount, std::string_view(":", 1))) {
+            return rolloutStickinessBucketOverflow();
+        }
+        if (!rolloutKeyAppend(parts, partCount,
+                              targetingValue(constraint.slot, publisherId, campaignId, includePublisher,
+                                             includeCampaign))) {
+            return rolloutStickinessBucketOverflow();
+        }
     }
     const std::uint64_t salt = nextRolloutInvocationSalt();
     char saltBytes[8];
     writeRolloutSaltBytes(saltBytes, salt);
-    parts[partCount++] = std::string_view(saltBytes, sizeof(saltBytes));
+    if (!rolloutKeyAppend(parts, partCount, std::string_view(saltBytes, sizeof(saltBytes)))) {
+        return rolloutStickinessBucketOverflow();
+    }
     return normalizedMurmur3Join(parts, partCount);
 }
 
 [[nodiscard]] std::uint32_t rolloutStickinessBucketContext(const StrategyRule &rule, const Context &context) {
     std::string_view parts[kMaxRolloutKeyParts];
     std::size_t partCount = 0;
-    parts[partCount++] = rule.groupId;
+    if (!rolloutKeyAppend(parts, partCount, rule.groupId)) {
+        return rolloutStickinessBucketOverflow();
+    }
     for (const auto &constraint : rule.constraints) {
-        parts[partCount++] = std::string_view(":", 1);
-        parts[partCount++] = contextFieldView(context, constraint.contextName);
+        if (!rolloutKeyAppend(parts, partCount, std::string_view(":", 1))) {
+            return rolloutStickinessBucketOverflow();
+        }
+        if (!rolloutKeyAppend(parts, partCount, contextFieldView(context, constraint.contextName))) {
+            return rolloutStickinessBucketOverflow();
+        }
     }
     if (const auto requestIdIt = context.properties.find(kRequestIdProperty);
         requestIdIt != context.properties.end()) {
-        parts[partCount++] = std::string_view(":", 1);
-        parts[partCount++] = requestIdIt->second;
+        if (!rolloutKeyAppend(parts, partCount, std::string_view(":", 1))) {
+            return rolloutStickinessBucketOverflow();
+        }
+        if (!rolloutKeyAppend(parts, partCount, requestIdIt->second)) {
+            return rolloutStickinessBucketOverflow();
+        }
     } else {
         const std::uint64_t salt = nextRolloutInvocationSalt();
         char saltBytes[8];
         writeRolloutSaltBytes(saltBytes, salt);
-        parts[partCount++] = std::string_view(saltBytes, sizeof(saltBytes));
+        if (!rolloutKeyAppend(parts, partCount, std::string_view(saltBytes, sizeof(saltBytes)))) {
+            return rolloutStickinessBucketOverflow();
+        }
     }
     return normalizedMurmur3Join(parts, partCount);
 }
