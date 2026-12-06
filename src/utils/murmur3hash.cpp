@@ -1,5 +1,6 @@
 #include "unleash/utils/murmur3hash.h"
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 
 //-----------------------------------------------------------------------------
@@ -142,6 +143,35 @@ uint32_t normalizedMurmur3(std::string_view key, uint32_t modulus, uint32_t seed
     murmur3Hash %= modulus;
     murmur3Hash += 1;
     return murmur3Hash;
+}
+
+uint32_t normalizedMurmur3Join(const std::string_view *parts, const std::size_t partCount, uint32_t modulus,
+                               uint32_t seed) {
+    constexpr std::size_t kStackCapacity = 256;
+    char stackBuffer[kStackCapacity];
+    std::size_t totalSize = 0;
+    for (std::size_t i = 0; i < partCount; ++i) {
+        totalSize += parts[i].size();
+    }
+    if (totalSize <= kStackCapacity) {
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < partCount; ++i) {
+            const std::string_view part = parts[i];
+            if (part.empty()) {
+                continue;
+            }
+            std::memcpy(stackBuffer + offset, part.data(), part.size());
+            offset += part.size();
+        }
+        return normalizedMurmur3(std::string_view(stackBuffer, offset), modulus, seed);
+    }
+    thread_local std::string joinBuffer;
+    joinBuffer.clear();
+    joinBuffer.reserve(totalSize);
+    for (std::size_t i = 0; i < partCount; ++i) {
+        joinBuffer.append(parts[i]);
+    }
+    return normalizedMurmur3(joinBuffer, modulus, seed);
 }
 
 }  // namespace unleash

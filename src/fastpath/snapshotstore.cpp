@@ -102,22 +102,6 @@ const char kCampaignIdField[] = "campaign_id";
     return true;
 }
 
-void appendInvocationSaltBytes(std::string &key, const std::uint64_t invocationSalt) {
-    for (int shift = 0; shift < 64; shift += 8) {
-        key.push_back(static_cast<char>(static_cast<std::uint8_t>(invocationSalt >> shift)));
-    }
-}
-
-void appendRolloutBaseKey(const StrategyRule &rule, const Context &context, std::string &key) {
-    key.clear();
-    key.reserve(rule.groupId.size() + 64);
-    key.append(rule.groupId);
-    for (const auto &constraint : rule.constraints) {
-        key.push_back(':');
-        key.append(contextFieldView(context, constraint.contextName));
-    }
-}
-
 void mergeInConstraint(InConstraint &target, const nlohmann::json &constraint) {
     if (!constraint.contains("values")) {
         return;
@@ -222,7 +206,57 @@ StrategyRule ruleFromStrategy(const nlohmann::json &strategyValue, const nlohman
     return rule;
 }
 
-thread_local std::string t_stickinessKey;
+thread_local std::uint64_t t_rolloutInvocationSalt{0};
+
+constexpr std::size_t kMaxRolloutKeyParts = 32;
+
+[[nodiscard]] std::uint64_t nextRolloutInvocationSalt() { return ++t_rolloutInvocationSalt; }
+
+void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
+    for (int shift = 0; shift < 64; shift += 8) {
+        saltBytes[shift / 8] = static_cast<char>(static_cast<std::uint8_t>(salt >> shift));
+    }
+}
+
+[[nodiscard]] std::uint32_t rolloutStickinessBucketPubCamp(const StrategyRule &rule,
+                                                           std::string_view publisherId,
+                                                           std::string_view campaignId,
+                                                           bool includePublisher, bool includeCampaign) {
+    std::string_view parts[kMaxRolloutKeyParts];
+    std::size_t partCount = 0;
+    parts[partCount++] = rule.groupId;
+    for (const auto &constraint : rule.constraints) {
+        parts[partCount++] = std::string_view(":", 1);
+        parts[partCount++] = targetingValue(constraint.slot, publisherId, campaignId, includePublisher,
+                                            includeCampaign);
+    }
+    const std::uint64_t salt = nextRolloutInvocationSalt();
+    char saltBytes[8];
+    writeRolloutSaltBytes(saltBytes, salt);
+    parts[partCount++] = std::string_view(saltBytes, sizeof(saltBytes));
+    return normalizedMurmur3Join(parts, partCount);
+}
+
+[[nodiscard]] std::uint32_t rolloutStickinessBucketContext(const StrategyRule &rule, const Context &context) {
+    std::string_view parts[kMaxRolloutKeyParts];
+    std::size_t partCount = 0;
+    parts[partCount++] = rule.groupId;
+    for (const auto &constraint : rule.constraints) {
+        parts[partCount++] = std::string_view(":", 1);
+        parts[partCount++] = contextFieldView(context, constraint.contextName);
+    }
+    if (const auto requestIdIt = context.properties.find(kRequestIdProperty);
+        requestIdIt != context.properties.end()) {
+        parts[partCount++] = std::string_view(":", 1);
+        parts[partCount++] = requestIdIt->second;
+    } else {
+        const std::uint64_t salt = nextRolloutInvocationSalt();
+        char saltBytes[8];
+        writeRolloutSaltBytes(saltBytes, salt);
+        parts[partCount++] = std::string_view(saltBytes, sizeof(saltBytes));
+    }
+    return normalizedMurmur3Join(parts, partCount);
+}
 
 [[nodiscard]] bool meetsInConstraintPubCamp(const InConstraint &constraint, std::string_view publisherId,
                                               std::string_view campaignId, bool includePublisher,
@@ -253,19 +287,6 @@ thread_local std::string t_stickinessKey;
     return true;
 }
 
-void appendRolloutBaseKeyPubCamp(const StrategyRule &rule, std::string_view publisherId,
-                                 std::string_view campaignId, bool includePublisher, bool includeCampaign,
-                                 std::string &key) {
-    key.clear();
-    key.reserve(rule.groupId.size() + 64);
-    key.append(rule.groupId);
-    for (const auto &constraint : rule.constraints) {
-        key.push_back(':');
-        key.append(targetingValue(constraint.slot, publisherId, campaignId, includePublisher,
-                                  includeCampaign));
-    }
-}
-
 [[nodiscard]] FlagEval evaluateCompiledPubCamp(const FeatureIndex::CompiledFlag &compiled,
                                                  std::string_view publisherId, std::string_view campaignId,
                                                  bool includePublisher, bool includeCampaign,
@@ -294,11 +315,9 @@ void appendRolloutBaseKeyPubCamp(const StrategyRule &rule, std::string_view publ
         if (strategy.rollout == 0) {
             continue;
         }
-        appendRolloutBaseKeyPubCamp(strategy, publisherId, campaignId, includePublisher, includeCampaign,
-                                    t_stickinessKey);
-        appendInvocationSaltBytes(t_stickinessKey,
-                                  rolloutInvocationSalt.fetch_add(1, std::memory_order_relaxed));
-        if (normalizedMurmur3(t_stickinessKey) <= strategy.rollout) {
+        (void)rolloutInvocationSalt;
+        if (rolloutStickinessBucketPubCamp(strategy, publisherId, campaignId, includePublisher,
+                                           includeCampaign) <= strategy.rollout) {
             result.enabled = true;
             return result;
         }
@@ -331,16 +350,8 @@ void appendRolloutBaseKeyPubCamp(const StrategyRule &rule, std::string_view publ
         if (strategy.rollout == 0) {
             continue;
         }
-        appendRolloutBaseKey(strategy, context, t_stickinessKey);
-        if (const auto requestIdIt = context.properties.find(kRequestIdProperty);
-            requestIdIt != context.properties.end()) {
-            t_stickinessKey.push_back(':');
-            t_stickinessKey.append(requestIdIt->second);
-        } else {
-            appendInvocationSaltBytes(t_stickinessKey,
-                                      rolloutInvocationSalt.fetch_add(1, std::memory_order_relaxed));
-        }
-        if (normalizedMurmur3(t_stickinessKey) <= strategy.rollout) {
+        (void)rolloutInvocationSalt;
+        if (rolloutStickinessBucketContext(strategy, context) <= strategy.rollout) {
             result.enabled = true;
             return result;
         }
