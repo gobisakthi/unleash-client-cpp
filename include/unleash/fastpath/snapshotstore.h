@@ -27,7 +27,7 @@ struct StringHash {
     }
 };
 
-using ValueSet = std::unordered_set<std::string, StringHash, std::equal_to<>>;
+using ValueSet = std::unordered_set<std::string, StringHash, std::equal_to<std::string>>;
 
 struct InConstraint {
     std::string contextName;
@@ -56,7 +56,7 @@ struct FeatureIndex {
         std::vector<StrategyRule> strategies;
     };
 
-    using FlagMap = std::unordered_map<std::string, CompiledFlag, StringHash, std::equal_to<>>;
+    using FlagMap = std::unordered_map<std::string, CompiledFlag, StringHash, std::equal_to<std::string>>;
 
     FlagMap flags;
 

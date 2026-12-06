@@ -29,8 +29,8 @@ public:
     ~UnleashClientOpti();
     UnleashClientOpti(const UnleashClientOpti &) = delete;
     UnleashClientOpti &operator=(const UnleashClientOpti &) = delete;
-    UnleashClientOpti(UnleashClientOpti &&) = delete;
-    UnleashClientOpti &operator=(UnleashClientOpti &&) = delete;
+    UnleashClientOpti(UnleashClientOpti &&other) noexcept;
+    UnleashClientOpti &operator=(UnleashClientOpti &&other) noexcept;
 
     static UnleashClientOptiBuilder create(std::string name, std::string url);
 
@@ -72,7 +72,7 @@ private:
     std::atomic<bool> m_stopThread{false};
     std::atomic<bool> m_isInitialized{false};
     std::mutex m_initMutex;
-    fastpath::SnapshotStore m_snapshotStore;
+    std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
 };

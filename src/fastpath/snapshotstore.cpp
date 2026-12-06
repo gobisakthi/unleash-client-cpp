@@ -46,7 +46,12 @@ const std::string kRequestIdProperty = "request_id";
     if (value.empty()) {
         return false;
     }
-    return constraint.values.find(value) != constraint.values.end();
+    for (const auto &candidate : constraint.values) {
+        if (candidate == value) {
+            return true;
+        }
+    }
+    return false;
 }
 
 [[nodiscard]] bool meetsAllConstraints(const StrategyRule &rule, const Context &context) {
@@ -183,7 +188,7 @@ thread_local std::string t_stickinessKey;
 
 FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &context,
                                  std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
-    const auto flagIt = flags.find(flagName);
+    const auto flagIt = flags.find(std::string(flagName));
     if (flagIt == flags.end()) {
         return {};
     }

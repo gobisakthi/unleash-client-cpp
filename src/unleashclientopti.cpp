@@ -46,7 +46,51 @@ UnleashClientOptiBuilder &UnleashClientOptiBuilder::cacheFilePath(std::string ca
 }
 
 UnleashClientOpti::UnleashClientOpti(std::string name, std::string url)
-    : m_name(std::move(name)), m_url(std::move(url)) {}
+    : m_name(std::move(name)),
+      m_url(std::move(url)),
+      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()) {}
+
+UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
+    : m_name(std::move(other.m_name)),
+      m_url(std::move(other.m_url)),
+      m_instanceId(std::move(other.m_instanceId)),
+      m_authentication(std::move(other.m_authentication)),
+      m_registration(other.m_registration),
+      m_cacheFilePath(std::move(other.m_cacheFilePath)),
+      m_refreshInterval(other.m_refreshInterval),
+      m_thread(std::move(other.m_thread)),
+      m_stopThread(other.m_stopThread.load()),
+      m_isInitialized(other.m_isInitialized.load()),
+      m_snapshotStore(std::move(other.m_snapshotStore)),
+      m_apiClient(std::move(other.m_apiClient)) {
+    other.m_isInitialized.store(false, std::memory_order_relaxed);
+    other.m_stopThread.store(true, std::memory_order_relaxed);
+}
+
+UnleashClientOpti &UnleashClientOpti::operator=(UnleashClientOpti &&other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    m_stopThread = true;
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+    m_name = std::move(other.m_name);
+    m_url = std::move(other.m_url);
+    m_instanceId = std::move(other.m_instanceId);
+    m_authentication = std::move(other.m_authentication);
+    m_registration = other.m_registration;
+    m_cacheFilePath = std::move(other.m_cacheFilePath);
+    m_refreshInterval = other.m_refreshInterval;
+    m_thread = std::move(other.m_thread);
+    m_stopThread.store(other.m_stopThread.load());
+    m_isInitialized.store(other.m_isInitialized.load());
+    m_snapshotStore = std::move(other.m_snapshotStore);
+    m_apiClient = std::move(other.m_apiClient);
+    other.m_isInitialized.store(false, std::memory_order_relaxed);
+    other.m_stopThread.store(true, std::memory_order_relaxed);
+    return *this;
+}
 
 UnleashClientOpti::~UnleashClientOpti() {
     m_stopThread = true;
@@ -79,7 +123,7 @@ void UnleashClientOpti::initializeClient() {
         }
     } else {
         saveFeaturestoCache(apiFeatures);
-        snapshotLoaded = m_snapshotStore.updateFromFeaturesJson(apiFeatures);
+        snapshotLoaded = m_snapshotStore->updateFromFeaturesJson(apiFeatures);
         if (!snapshotLoaded) {
             std::cerr << "Unleash ClientOpti: failed to parse feature configuration from server." << std::endl;
             snapshotLoaded = loadFeaturesFromCache();
@@ -103,7 +147,7 @@ void UnleashClientOpti::periodicTask() {
             auto featuresResponse = m_apiClient->features();
             if (!featuresResponse.empty()) {
                 saveFeaturestoCache(featuresResponse);
-                if (!m_snapshotStore.updateFromFeaturesJson(featuresResponse)) {
+                if (!m_snapshotStore->updateFromFeaturesJson(featuresResponse)) {
                     std::cerr << "Unleash ClientOpti: refresh ignored invalid feature JSON." << std::endl;
                 }
             } else if (!loadFeaturesFromCache()) {
@@ -122,7 +166,7 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore.isEnabledOpti(flag, context, defaultValue);
+    return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
 }
 
 bool UnleashClientOpti::loadFeaturesFromCache() {
@@ -135,7 +179,7 @@ bool UnleashClientOpti::loadFeaturesFromCache() {
     }
     std::stringstream buffer;
     buffer << cacheFile.rdbuf();
-    return m_snapshotStore.updateFromFeaturesJson(buffer.str());
+    return m_snapshotStore->updateFromFeaturesJson(buffer.str());
 }
 
 bool UnleashClientOpti::saveFeaturestoCache(const std::string &features) const {
