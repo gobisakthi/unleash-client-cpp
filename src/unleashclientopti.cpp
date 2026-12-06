@@ -185,9 +185,6 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    if (const auto handle = resolveFlagHandle(flag); handle.has_value()) {
-        return m_snapshotStore->isEnabledOpti(*handle, context, defaultValue);
-    }
     return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
 }
 
@@ -250,11 +247,10 @@ void UnleashClientOpti::publishSnapshotAndHandleCache(std::unique_ptr<fastpath::
             std::move(built),
             [this](const std::uint32_t passiveSlot, const fastpath::FeatureIndex &index) {
                 auto cache = std::make_shared<FlagHandleCache>();
-                cache->reserve(index.flagNameToId.size());
-                for (const auto &entry : index.flagNameToId) {
-                    cache->emplace(
-                            entry.first,
-                            fastpath::OptiFlagHandle{entry.second, index.snapshotGeneration});
+                cache->reserve(index.flagNamesById.size());
+                for (std::uint32_t flagId = 0; flagId < index.flagNamesById.size(); ++flagId) {
+                    cache->emplace(index.flagNamesById[flagId],
+                                   fastpath::OptiFlagHandle{flagId, index.snapshotGeneration});
                 }
                 m_flagHandleCaches[passiveSlot] = std::move(cache);
             },
@@ -319,20 +315,18 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std
 }
 
 bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId) const {
-    const auto handle = resolveFlagHandle(flag);
-    if (!handle.has_value()) {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(*handle, publisherId);
+    return m_snapshotStore->isEnabledOpti(flag, publisherId);
 }
 
 bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId,
                                       std::string_view campaignId) const {
-    const auto handle = resolveFlagHandle(flag);
-    if (!handle.has_value()) {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(*handle, publisherId, campaignId);
+    return m_snapshotStore->isEnabledOpti(flag, publisherId, campaignId);
 }
 
 bool UnleashClientOpti::loadFeaturesFromCache() {

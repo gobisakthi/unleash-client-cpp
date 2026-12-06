@@ -79,11 +79,25 @@ struct FeatureIndex {
         std::vector<StrategyRule> strategies;
     };
 
+    struct FeatureNameSlot {
+        std::uint64_t nameHash = 0;
+        std::uint32_t flagId = OptiFlagHandle::kInvalidId;
+        bool occupied = false;
+    };
+
     using FlagIdMap = std::unordered_map<std::string, std::uint32_t, StringHash, std::equal_to<std::string>>;
 
     std::uint32_t snapshotGeneration = 0;
     std::vector<CompiledFlag> flagsById;
+    /// Dense @c flagNamesById[i] is the Unleash name for compiled flag @c i.
+    std::vector<std::string> flagNamesById;
     FlagIdMap flagNameToId;
+    /// Open-addressed name→id table built at refresh; used on the request path (no per-call @c std::string alloc).
+    std::vector<FeatureNameSlot> flagNameSlots;
+    std::uint32_t flagNameSlotMask = 0;
+
+    /** @brief Builds @ref flagNameSlots from @ref flagNamesById (refresh thread only). */
+    void buildFlagNameLookup();
 
     [[nodiscard]] std::optional<std::uint32_t> flagIdForName(std::string_view flagName) const;
 
@@ -99,6 +113,13 @@ struct FeatureIndex {
 
     /// @brief AdServer fast path: @c publisher_id and @c campaign_id only (no @c Context map).
     [[nodiscard]] FlagEval evaluatePublisherCampaign(OptiFlagHandle handle, std::string_view publisherId,
+                                                     std::string_view campaignId,
+                                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    [[nodiscard]] FlagEval evaluatePublisher(std::string_view flagName, std::string_view publisherId,
+                                             std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    [[nodiscard]] FlagEval evaluatePublisherCampaign(std::string_view flagName, std::string_view publisherId,
                                                      std::string_view campaignId,
                                                      std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 };
@@ -160,6 +181,13 @@ public:
      * Internal rollout salt only (no @c request_id). Other fields: use @c Context map overload.
      */
     [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId,
+                                     std::string_view campaignId) const;
+
+    /** @brief AdServer API: resolves @p flagName via @ref FeatureIndex::flagNameSlots then pub/camp eval. */
+    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, std::string_view publisherId) const;
+
+    /** @brief AdServer API: name lookup + pub/camp fast path (unknown names fail closed). */
+    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, std::string_view publisherId,
                                      std::string_view campaignId) const;
 
     /** @brief Generation of the active snapshot; re-bind when it changes after refresh. */

@@ -221,9 +221,14 @@ TEST(SnapshotStoreOpti, PubCampFastPathMatchesContextForPubAndCampaign) {
     const auto matching = makePubCampContext("123", "456");
     EXPECT_TRUE(store.isEnabledOpti(handle, "123", "456"));
     EXPECT_TRUE(store.isEnabledOpti(handle, matching));
+    EXPECT_TRUE(store.isEnabledOpti("feature1", "123", "456"));
+    EXPECT_EQ(store.isEnabledOpti(handle, "123", "456"), store.isEnabledOpti("feature1", "123", "456"));
     EXPECT_EQ(store.isEnabledOpti(handle, "123", "456"), store.isEnabledOpti("feature1", matching));
     EXPECT_FALSE(store.isEnabledOpti(handle, "999", "456"));
     EXPECT_FALSE(store.isEnabledOpti(handle, "123", "999"));
+    EXPECT_FALSE(store.isEnabledOpti("feature1", "999", "456"));
+    EXPECT_FALSE(store.isEnabledOpti("feature1", "123", "999"));
+    EXPECT_FALSE(store.isEnabledOpti("unknown_flag", "123", "456"));
 }
 
 TEST(SnapshotStoreOpti, PubOnlyFastPathFailsWhenCampaignConstraintPresent) {
@@ -285,6 +290,31 @@ TEST(SnapshotStoreOpti, BindFlagInvalidForUnknownName) {
     const auto handle = store.bindFlag("no-such-flag");
     EXPECT_FALSE(handle.valid());
     EXPECT_FALSE(store.isEnabledOpti(handle, makePubCampContext("123", "456"), true));
+}
+
+TEST(SnapshotStoreOpti, OpenAddressFlagNameLookupManyFeatures) {
+    std::string featuresJson = R"({"features":[)";
+    constexpr int kFlagCount = 55;
+    for (int i = 0; i < kFlagCount; ++i) {
+        if (i > 0) {
+            featuresJson += ',';
+        }
+        featuresJson += R"({"name":"feature_)" + std::to_string(i) + R"(","enabled":true,"strategies":[]})";
+    }
+    featuresJson += "]}";
+
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(featuresJson));
+
+    unleash::Context context;
+    for (int i = 0; i < kFlagCount; ++i) {
+        const std::string name = "feature_" + std::to_string(i);
+        const auto handle = store.bindFlag(name);
+        ASSERT_TRUE(handle.valid()) << name;
+        EXPECT_TRUE(store.isEnabledOpti(name, context));
+        EXPECT_TRUE(store.isEnabledOpti(handle, context));
+    }
+    EXPECT_FALSE(store.bindFlag("feature_not_present").valid());
 }
 
 TEST(SnapshotStoreOpti, DuplicateFlagNameKeepsFirstDefinition) {

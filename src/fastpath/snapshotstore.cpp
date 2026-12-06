@@ -338,14 +338,63 @@ void appendRolloutBaseKeyPubCamp(const StrategyRule &rule, std::string_view publ
     return result;
 }
 
+[[nodiscard]] std::uint64_t hashFlagName(std::string_view flagName) noexcept {
+    return std::hash<std::string_view>{}(flagName);
+}
+
 }  // namespace
 
+void FeatureIndex::buildFlagNameLookup() {
+    flagNameSlots.clear();
+    flagNameSlotMask = 0;
+    const std::size_t flagCount = flagNamesById.size();
+    if (flagCount == 0) {
+        return;
+    }
+    std::size_t capacity = 1;
+    while (capacity < flagCount * 2) {
+        capacity <<= 1;
+    }
+    flagNameSlots.resize(capacity);
+    flagNameSlotMask = static_cast<std::uint32_t>(capacity - 1);
+
+    for (std::uint32_t flagId = 0; flagId < flagCount; ++flagId) {
+        const std::string_view name = flagNamesById[flagId];
+        const std::uint64_t nameHash = hashFlagName(name);
+        std::size_t slot = static_cast<std::size_t>(nameHash) & flagNameSlotMask;
+        std::size_t probes = 0;
+        while (flagNameSlots[slot].occupied) {
+            slot = (slot + 1) & flagNameSlotMask;
+            if (++probes >= capacity) {
+                flagNameSlots.clear();
+                flagNameSlotMask = 0;
+                return;
+            }
+        }
+        flagNameSlots[slot].nameHash = nameHash;
+        flagNameSlots[slot].flagId = flagId;
+        flagNameSlots[slot].occupied = true;
+    }
+}
+
 std::optional<std::uint32_t> FeatureIndex::flagIdForName(std::string_view flagName) const {
-    const auto flagIt = flagNameToId.find(std::string(flagName));
-    if (flagIt == flagNameToId.end()) {
+    if (flagNameSlots.empty() || flagName.empty()) {
         return std::nullopt;
     }
-    return flagIt->second;
+    const std::uint64_t nameHash = hashFlagName(flagName);
+    const std::size_t capacity = flagNameSlots.size();
+    std::size_t slot = static_cast<std::size_t>(nameHash) & flagNameSlotMask;
+    for (std::size_t probe = 0; probe < capacity; ++probe) {
+        const FeatureNameSlot &entry = flagNameSlots[slot];
+        if (!entry.occupied) {
+            return std::nullopt;
+        }
+        if (entry.nameHash == nameHash && flagNamesById[entry.flagId] == flagName) {
+            return entry.flagId;
+        }
+        slot = (slot + 1) & flagNameSlotMask;
+    }
+    return std::nullopt;
 }
 
 FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &context,
@@ -383,6 +432,26 @@ FlagEval FeatureIndex::evaluatePublisherCampaign(OptiFlagHandle handle, std::str
         return {};
     }
     return evaluateCompiledPubCamp(flagsById[handle.id], publisherId, campaignId, true,
+                                   rolloutInvocationSalt);
+}
+
+FlagEval FeatureIndex::evaluatePublisher(std::string_view flagName, std::string_view publisherId,
+                                         std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    const auto flagId = flagIdForName(flagName);
+    if (!flagId || *flagId >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiledPubCamp(flagsById[*flagId], publisherId, {}, false, rolloutInvocationSalt);
+}
+
+FlagEval FeatureIndex::evaluatePublisherCampaign(std::string_view flagName, std::string_view publisherId,
+                                                 std::string_view campaignId,
+                                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    const auto flagId = flagIdForName(flagName);
+    if (!flagId || *flagId >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiledPubCamp(flagsById[*flagId], publisherId, campaignId, true,
                                    rolloutInvocationSalt);
 }
 
@@ -506,6 +575,34 @@ bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, std::string_view publis
     return eval.enabled;
 }
 
+bool SnapshotStore::isEnabledOpti(std::string_view flagName, std::string_view publisherId) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const FlagEval eval = index->evaluatePublisher(flagName, publisherId, m_rolloutInvocationSalt);
+    if (!eval.known) {
+        return false;
+    }
+    return eval.enabled;
+}
+
+bool SnapshotStore::isEnabledOpti(std::string_view flagName, std::string_view publisherId,
+                                  std::string_view campaignId) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const FlagEval eval =
+            index->evaluatePublisherCampaign(flagName, publisherId, campaignId, m_rolloutInvocationSalt);
+    if (!eval.known) {
+        return false;
+    }
+    return eval.enabled;
+}
+
 std::uint32_t SnapshotStore::activeSnapshotGeneration() const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
@@ -555,6 +652,7 @@ std::unique_ptr<FeatureIndex> SnapshotStore::parseFeaturesJson(std::string_view 
             if (!index->flagNameToId.emplace(flagName, flagId).second) {
                 return;
             }
+            index->flagNamesById.push_back(flagName);
             index->flagsById.push_back(std::move(compiled));
         };
         if (featuresNode.is_array()) {
@@ -570,6 +668,7 @@ std::unique_ptr<FeatureIndex> SnapshotStore::parseFeaturesJson(std::string_view 
     } catch (const nlohmann::json::exception &) {
         return nullptr;
     }
+    index->buildFlagNameLookup();
     return index;
 }
 

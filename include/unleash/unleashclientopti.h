@@ -47,7 +47,7 @@ public:
     [[nodiscard]] bool isInitialized() const { return m_isInitialized.load(std::memory_order_acquire); }
 
     /**
-     * @brief Evaluates using the internal handle cache when @p flag is in the snapshot (index path).
+     * @brief Evaluates by feature name via the snapshot open-address name→id index (no app-side handle).
      * @param flag Feature toggle name.
      * @param context Evaluation context; set @c properties (e.g. @c publisher_id, @c campaign_id).
      *        Rollout % uses an internal per-invocation salt; callers do not need @c request_id.
@@ -57,8 +57,7 @@ public:
     bool isEnabledOpti(const std::string &flag, const Context &context) const;
 
     /**
-     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue only when the flag is
-     *        unknown to the snapshot (after cache lookup / refresh-safe resolve).
+     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue when the flag is unknown.
      * @return @c false when the client is not initialized.
      */
     bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
@@ -85,13 +84,13 @@ public:
                        std::string_view campaignId) const;
 
     /**
-     * @brief AdServer API: flag name + @c publisher_id (lazy internal @ref bindFlag on first use).
+     * @brief AdServer API: flag name + @c publisher_id (internal open-address name→id on the snapshot).
      */
     bool isEnabledOpti(std::string_view flag, std::string_view publisherId) const;
 
     /**
-     * @brief AdServer API: flag name + pub/camp; uses internal handle cache (one map lookup).
-     * Unknown flag names fail closed (@c false). Slightly slower than the @ref OptiFlagHandle overload.
+     * @brief AdServer API: flag name + pub/camp; same snapshot lookup as handle path without app-side @ref bindFlag.
+     * Unknown flag names fail closed (@c false).
      */
     bool isEnabledOpti(std::string_view flag, std::string_view publisherId,
                        std::string_view campaignId) const;
