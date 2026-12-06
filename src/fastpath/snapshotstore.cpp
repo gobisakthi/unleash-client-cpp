@@ -512,6 +512,10 @@ std::uint32_t SnapshotStore::activeSnapshotGeneration() const {
     return index ? index->snapshotGeneration : 0;
 }
 
+std::uint32_t SnapshotStore::activeBufferIndex() const {
+    return m_active.load(std::memory_order_acquire);
+}
+
 std::shared_ptr<const FeatureIndex> SnapshotStore::activeIndex() const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     return m_snapshots[idx];

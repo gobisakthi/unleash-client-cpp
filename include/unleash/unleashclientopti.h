@@ -100,7 +100,8 @@ public:
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
 private:
-    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
+    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle, fastpath::StringHash,
+                                              std::equal_to<>>;
 
     UnleashClientOpti(std::string name, std::string url);
     void periodicTask();
@@ -110,7 +111,7 @@ private:
     void publishSnapshotAndHandleCache(std::unique_ptr<fastpath::FeatureIndex> built);
     /** Best-effort; never blocks callers (used after live @ref bindFlag on cache miss/stale). */
     void tryUpsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
-    [[nodiscard]] std::shared_ptr<const FlagHandleCache> activeFlagHandleCache() const;
+    [[nodiscard]] const FlagHandleCache *activeFlagHandleCachePtr() const;
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
     /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;

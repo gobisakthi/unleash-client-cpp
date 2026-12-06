@@ -165,6 +165,9 @@ public:
     /** @brief Generation of the active snapshot; re-bind when it changes after refresh. */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
+    /** @brief Active double-buffer slot (@c 0 or @c 1) for the published snapshot. */
+    [[nodiscard]] std::uint32_t activeBufferIndex() const;
+
     [[nodiscard]] std::shared_ptr<const FeatureIndex> activeIndex() const;
 
 private:

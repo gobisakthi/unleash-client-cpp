@@ -263,19 +263,18 @@ void UnleashClientOpti::publishSnapshotAndHandleCache(std::unique_ptr<fastpath::
             });
 }
 
-auto UnleashClientOpti::activeFlagHandleCache() const -> std::shared_ptr<const FlagHandleCache> {
-    const std::uint32_t idx = m_activeFlagHandleCache.load(std::memory_order_acquire);
-    return m_flagHandleCaches[idx];
+auto UnleashClientOpti::activeFlagHandleCachePtr() const -> const FlagHandleCache * {
+    const std::uint32_t cacheSlot = m_activeFlagHandleCache.load(std::memory_order_acquire);
+    const auto &cache = m_flagHandleCaches[cacheSlot];
+    return cache ? cache.get() : nullptr;
 }
 
 std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std::string_view flag) const {
-    const auto cache = activeFlagHandleCache();
-    if (!cache || cache->empty()) {
+    const auto *cache = activeFlagHandleCachePtr();
+    if (cache == nullptr || cache->empty()) {
         return std::nullopt;
     }
-    thread_local std::string lookupKey;
-    lookupKey.assign(flag.data(), flag.size());
-    const auto handleIt = cache->find(lookupKey);
+    const auto handleIt = cache->find(flag);
     if (handleIt == cache->end()) {
         return std::nullopt;
     }
@@ -303,10 +302,10 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return std::nullopt;
     }
-    const auto activeGeneration = m_snapshotStore->activeSnapshotGeneration();
-    if (const auto cached = findCachedHandle(flag);
-        cached.has_value() && cached->snapshotGeneration == activeGeneration) {
-        return cached;
+    if (const auto cached = findCachedHandle(flag); cached.has_value()) {
+        if (cached->snapshotGeneration == m_snapshotStore->activeSnapshotGeneration()) {
+            return cached;
+        }
     }
     const auto bound = m_snapshotStore->bindFlag(flag);
     if (!bound.valid()) {
