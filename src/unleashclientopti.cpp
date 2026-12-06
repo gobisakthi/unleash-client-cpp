@@ -3,6 +3,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -48,8 +49,11 @@ UnleashClientOptiBuilder &UnleashClientOptiBuilder::cacheFilePath(std::string ca
 UnleashClientOpti::UnleashClientOpti(std::string name, std::string url)
     : m_name(std::move(name)),
       m_url(std::move(url)),
-      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()),
-      m_flagHandleCache(std::make_shared<FlagHandleCache>()) {}
+      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()) {
+    const auto empty = std::make_shared<FlagHandleCache>();
+    m_flagHandleCaches[0] = empty;
+    m_flagHandleCaches[1] = empty;
+}
 
 UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
     : m_name(std::move(other.m_name)),
@@ -64,8 +68,13 @@ UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
       m_isInitialized(other.m_isInitialized.load()),
       m_snapshotStore(std::move(other.m_snapshotStore)),
       m_apiClient(std::move(other.m_apiClient)) {
-    std::atomic_store(&m_flagHandleCache, std::atomic_load(&other.m_flagHandleCache));
-    std::atomic_store(&other.m_flagHandleCache, std::make_shared<FlagHandleCache>());
+    m_flagHandleCaches = other.m_flagHandleCaches;
+    m_activeFlagHandleCache.store(other.m_activeFlagHandleCache.load(std::memory_order_relaxed),
+                                  std::memory_order_relaxed);
+    const auto empty = std::make_shared<FlagHandleCache>();
+    other.m_flagHandleCaches[0] = empty;
+    other.m_flagHandleCaches[1] = empty;
+    other.m_activeFlagHandleCache.store(0, std::memory_order_relaxed);
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
 }
@@ -89,8 +98,13 @@ UnleashClientOpti &UnleashClientOpti::operator=(UnleashClientOpti &&other) noexc
     m_stopThread.store(other.m_stopThread.load());
     m_isInitialized.store(other.m_isInitialized.load());
     m_snapshotStore = std::move(other.m_snapshotStore);
-    std::atomic_store(&m_flagHandleCache, std::atomic_load(&other.m_flagHandleCache));
-    std::atomic_store(&other.m_flagHandleCache, std::make_shared<FlagHandleCache>());
+    m_flagHandleCaches = other.m_flagHandleCaches;
+    m_activeFlagHandleCache.store(other.m_activeFlagHandleCache.load(std::memory_order_relaxed),
+                                  std::memory_order_relaxed);
+    const auto empty = std::make_shared<FlagHandleCache>();
+    other.m_flagHandleCaches[0] = empty;
+    other.m_flagHandleCaches[1] = empty;
+    other.m_activeFlagHandleCache.store(0, std::memory_order_relaxed);
     m_apiClient = std::move(other.m_apiClient);
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
@@ -128,7 +142,7 @@ void UnleashClientOpti::initializeClient() {
         }
     } else {
         saveFeaturestoCache(apiFeatures);
-        snapshotLoaded = m_snapshotStore->updateFromFeaturesJson(apiFeatures);
+        snapshotLoaded = applyFeaturesFromJson(apiFeatures);
         if (!snapshotLoaded) {
             std::cerr << "Unleash ClientOpti: failed to parse feature configuration from server." << std::endl;
             snapshotLoaded = loadFeaturesFromCache();
@@ -152,15 +166,11 @@ void UnleashClientOpti::periodicTask() {
             auto featuresResponse = m_apiClient->features();
             if (!featuresResponse.empty()) {
                 saveFeaturestoCache(featuresResponse);
-                if (!m_snapshotStore->updateFromFeaturesJson(featuresResponse)) {
+                if (!applyFeaturesFromJson(featuresResponse)) {
                     std::cerr << "Unleash ClientOpti: refresh ignored invalid feature JSON." << std::endl;
-                } else {
-                    rebuildFlagHandleCache();
                 }
             } else if (!loadFeaturesFromCache()) {
                 std::cerr << "Unleash ClientOpti: refresh failed (empty response, no cache)." << std::endl;
-            } else {
-                rebuildFlagHandleCache();
             }
         }
     }
@@ -225,22 +235,41 @@ std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
     return m_snapshotStore->activeSnapshotGeneration();
 }
 
-void UnleashClientOpti::rebuildFlagHandleCache() {
-    auto cache = std::make_shared<FlagHandleCache>();
-    const auto index = m_snapshotStore->activeIndex();
-    if (index) {
-        cache->reserve(index->flagNameToId.size());
-        for (const auto &entry : index->flagNameToId) {
-            cache->emplace(entry.first,
-                           fastpath::OptiFlagHandle{entry.second, index->snapshotGeneration});
-        }
+bool UnleashClientOpti::applyFeaturesFromJson(std::string_view featuresJson) {
+    auto built = fastpath::SnapshotStore::compileFeaturesJson(featuresJson);
+    if (!built) {
+        return false;
     }
-    const std::lock_guard cacheLock(m_flagHandleCacheMutex);
-    std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(cache)));
+    publishSnapshotAndHandleCache(std::move(built));
+    return true;
+}
+
+void UnleashClientOpti::publishSnapshotAndHandleCache(std::unique_ptr<fastpath::FeatureIndex> built) {
+    std::lock_guard cacheLock(m_flagHandleCacheUpdateMutex);
+    (void)m_snapshotStore->publishCompiledIndex(
+            std::move(built),
+            [this](const std::uint32_t passiveSlot, const fastpath::FeatureIndex &index) {
+                auto cache = std::make_shared<FlagHandleCache>();
+                cache->reserve(index.flagNameToId.size());
+                for (const auto &entry : index.flagNameToId) {
+                    cache->emplace(
+                            entry.first,
+                            fastpath::OptiFlagHandle{entry.second, index.snapshotGeneration});
+                }
+                m_flagHandleCaches[passiveSlot] = std::move(cache);
+            },
+            [this](const std::uint32_t passiveSlot) {
+                m_activeFlagHandleCache.store(passiveSlot, std::memory_order_release);
+            });
+}
+
+std::shared_ptr<const UnleashClientOpti::FlagHandleCache> UnleashClientOpti::activeFlagHandleCache() const {
+    const std::uint32_t idx = m_activeFlagHandleCache.load(std::memory_order_acquire);
+    return m_flagHandleCaches[idx];
 }
 
 std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std::string_view flag) const {
-    const auto cache = std::atomic_load(&m_flagHandleCache);
+    const auto cache = activeFlagHandleCache();
     if (!cache || cache->empty()) {
         return std::nullopt;
     }
@@ -255,16 +284,19 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std:
 
 void UnleashClientOpti::tryUpsertCachedHandle(std::string_view flag,
                                                fastpath::OptiFlagHandle handle) const {
-    std::unique_lock cacheLock(m_flagHandleCacheMutex, std::try_to_lock);
-    if (!cacheLock.owns_lock()) {
+    std::unique_lock updateLock(m_flagHandleCacheUpdateMutex, std::try_to_lock);
+    if (!updateLock.owns_lock()) {
         return;
     }
+    const std::uint32_t active = m_activeFlagHandleCache.load(std::memory_order_relaxed);
     auto writable = std::make_shared<FlagHandleCache>();
-    if (const auto existing = std::atomic_load(&m_flagHandleCache); existing) {
+    if (const auto &existing = m_flagHandleCaches[active]) {
         *writable = *existing;
     }
     writable->insert_or_assign(std::string(flag), handle);
-    std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(writable)));
+    const std::uint32_t passive = 1u - active;
+    m_flagHandleCaches[passive] = std::shared_ptr<const FlagHandleCache>(std::move(writable));
+    m_activeFlagHandleCache.store(passive, std::memory_order_release);
 }
 
 std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std::string_view flag) const {
@@ -311,7 +343,7 @@ bool UnleashClientOpti::loadFeaturesFromCache() {
     }
     std::stringstream buffer;
     buffer << cacheFile.rdbuf();
-    return m_snapshotStore->updateFromFeaturesJson(buffer.str());
+    return applyFeaturesFromJson(buffer.str());
 }
 
 bool UnleashClientOpti::saveFeaturestoCache(const std::string &features) const {

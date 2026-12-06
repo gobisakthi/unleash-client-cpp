@@ -392,17 +392,33 @@ SnapshotStore::SnapshotStore() {
     m_snapshots[1] = empty;
 }
 
-bool SnapshotStore::updateFromFeaturesJson(std::string_view featuresJson) {
-    auto built = parseFeaturesJson(featuresJson);
+std::unique_ptr<FeatureIndex> SnapshotStore::compileFeaturesJson(std::string_view featuresJson) {
+    return parseFeaturesJson(featuresJson);
+}
+
+std::optional<std::uint32_t> SnapshotStore::publishCompiledIndex(
+        std::unique_ptr<FeatureIndex> built,
+        const std::function<void(std::uint32_t, const FeatureIndex &)> &beforeActivate,
+        const std::function<void(std::uint32_t)> &afterActivate) {
     if (!built) {
-        return false;
+        return std::nullopt;
     }
     std::lock_guard lock(m_updateMutex);
     const std::uint32_t passive = 1u - m_active.load(std::memory_order_relaxed);
     built->snapshotGeneration = m_snapshotGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     m_snapshots[passive] = std::shared_ptr<const FeatureIndex>(built.release());
+    if (beforeActivate) {
+        beforeActivate(passive, *m_snapshots[passive]);
+    }
     m_active.store(passive, std::memory_order_release);
-    return true;
+    if (afterActivate) {
+        afterActivate(passive);
+    }
+    return passive;
+}
+
+bool SnapshotStore::updateFromFeaturesJson(std::string_view featuresJson) {
+    return publishCompiledIndex(parseFeaturesJson(featuresJson)).has_value();
 }
 
 bool SnapshotStore::isEnabledOpti(std::string_view flagName, const Context &context) const {

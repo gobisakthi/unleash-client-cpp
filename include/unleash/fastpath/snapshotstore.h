@@ -113,6 +113,23 @@ class UNLEASH_EXPORT SnapshotStore {
 public:
     SnapshotStore();
 
+    /** @brief Compiles Unleash feature JSON off the request path (@c nullptr on parse failure). */
+    [[nodiscard]] static std::unique_ptr<FeatureIndex> compileFeaturesJson(std::string_view featuresJson);
+
+    /**
+     * @brief Publishes a pre-compiled index to the passive snapshot slot.
+     * @param beforeActivate When set, invoked after the passive snapshot is written and before the active
+     *        slot flips (still under the store update lock).
+     * @param afterActivate When set, invoked immediately after the snapshot active slot flips (still under the
+     *        store update lock).
+     * @return Passive slot index when published; @c std::nullopt when @p built is null.
+     */
+    [[nodiscard]] std::optional<std::uint32_t> publishCompiledIndex(
+            std::unique_ptr<FeatureIndex> built,
+            const std::function<void(std::uint32_t passiveSlot, const FeatureIndex &index)> &beforeActivate =
+                    nullptr,
+            const std::function<void(std::uint32_t passiveSlot)> &afterActivate = nullptr);
+
     /// @return @c true when JSON was parsed and a new snapshot was published.
     [[nodiscard]] bool updateFromFeaturesJson(std::string_view featuresJson);
 

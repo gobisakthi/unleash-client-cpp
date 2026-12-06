@@ -5,7 +5,9 @@
 #include "unleash/context.h"
 #include "unleash/export.h"
 #include "unleash/fastpath/snapshotstore.h"
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,8 +23,10 @@ class UnleashClientOptiBuilder;
 /**
  * @brief Optimized Unleash client for high-throughput AdServer evaluation.
  *
- * Uses a lock-free active/passive feature snapshot on the request path. Background refresh updates
- * the passive buffer and publishes atomically. Does not replace @ref UnleashClient; use @ref isEnabledOpti
+ * Uses lock-free active/passive buffers for the feature snapshot and the string→handle cache on the request
+ * path. Background refresh parses JSON off the hot path, then publishes the snapshot and handle map to the same
+ * passive slot and flips both active indices together. Does not replace @ref UnleashClient;
+ * use @ref isEnabledOpti
  * instead of @ref UnleashClient::isEnabled when this client is adopted.
  */
 class UNLEASH_EXPORT UnleashClientOpti {
@@ -61,7 +65,7 @@ public:
 
     /**
      * @brief Resolves a flag name to a handle (optional).
-     * String-name overloads bind lazily on first use and cache the handle; full cache rebuild runs on refresh.
+     * String-name overloads bind lazily on first use; refresh publishes a full passive handle-cache buffer.
      */
     [[nodiscard]] fastpath::OptiFlagHandle bindFlag(std::string_view flag) const;
 
@@ -100,9 +104,11 @@ private:
     void periodicTask();
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
-    void rebuildFlagHandleCache();
+    [[nodiscard]] bool applyFeaturesFromJson(std::string_view featuresJson);
+    void publishSnapshotAndHandleCache(std::unique_ptr<fastpath::FeatureIndex> built);
     /** Best-effort; never blocks callers (used after live @ref bindFlag on cache miss/stale). */
     void tryUpsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
+    [[nodiscard]] std::shared_ptr<const FlagHandleCache> activeFlagHandleCache() const;
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
     /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
@@ -121,8 +127,9 @@ private:
     std::atomic<bool> m_isInitialized{false};
     std::mutex m_initMutex;
     std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
-    mutable std::mutex m_flagHandleCacheMutex;
-    mutable std::shared_ptr<const FlagHandleCache> m_flagHandleCache;
+    mutable std::mutex m_flagHandleCacheUpdateMutex;
+    std::array<std::shared_ptr<const FlagHandleCache>, 2> m_flagHandleCaches{};
+    std::atomic<std::uint32_t> m_activeFlagHandleCache{0};
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
 };
