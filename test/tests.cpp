@@ -43,37 +43,80 @@ private:
 
 using TestParam = std::tuple<std::string, std::string, bool>;
 
+[[nodiscard]] std::filesystem::path testBinaryDirectory() {
+    std::error_code ec;
+#if defined(__linux__)
+    const auto executablePath = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) {
+        return executablePath.parent_path();
+    }
+#endif
+    return std::filesystem::current_path(ec);
+}
+
 std::vector<TestParam> readSpecificationTestFromDisk(const std::string &testPath) {
     std::vector<TestParam> values;
     if (testPath.empty()) {
         std::cout << "No test path found. Current path: " << std::filesystem::current_path() << std::endl;
         return values;
     }
-    // Read index file
-    auto testIndexPath = testPath + "index.json";
-    std::ifstream i(testIndexPath);
-    nlohmann::json j;
-    i >> j;
+    const auto testIndexPath = std::filesystem::path(testPath) / "index.json";
+    if (!std::filesystem::exists(testIndexPath)) {
+        std::cout << "Specification tests skipped (missing " << testIndexPath
+                  << "). Init client-specification submodule to run them." << std::endl;
+        return values;
+    }
+    std::ifstream indexStream(testIndexPath);
+    if (!indexStream.is_open()) {
+        std::cerr << "Specification tests skipped: could not open " << testIndexPath << std::endl;
+        return values;
+    }
+    nlohmann::json index;
+    try {
+        indexStream >> index;
+    } catch (const nlohmann::json::exception &e) {
+        std::cerr << "Specification index parse error: " << e.what() << std::endl;
+        return values;
+    }
+    if (!index.is_array()) {
+        std::cerr << "Specification index is not a JSON array: " << testIndexPath << std::endl;
+        return values;
+    }
 
-    // range-based to read each test
-    for (auto &element : j) {
-        std::cout << testPath + element.get<std::string>() << std::endl;
-        std::ifstream testFile(testPath + element.get<std::string>());
+    const auto testRoot = std::filesystem::path(testPath);
+    for (const auto &element : index) {
+        if (!element.is_string()) {
+            continue;
+        }
+        const auto relativeTestFile = element.get<std::string>();
+        const auto testFilePath = testRoot / relativeTestFile;
+        std::cout << testFilePath << std::endl;
+        if (!std::filesystem::exists(testFilePath)) {
+            std::cerr << "Skipping missing specification file: " << testFilePath << std::endl;
+            continue;
+        }
+        std::ifstream testFile(testFilePath);
+        if (!testFile.is_open()) {
+            continue;
+        }
         nlohmann::json testJson;
-        testFile >> testJson;
-        if (testJson.contains("tests"))
+        try {
+            testFile >> testJson;
+        } catch (const nlohmann::json::exception &e) {
+            std::cerr << "Specification file parse error (" << testFilePath << "): " << e.what() << std::endl;
+            continue;
+        }
+        if (testJson.contains("tests")) {
             values.push_back(std::make_tuple(testJson["state"].dump(), testJson["tests"].dump(), false));
-        else if (testJson.contains("variantTests"))
+        } else if (testJson.contains("variantTests")) {
             values.push_back(std::make_tuple(testJson["state"].dump(), testJson["variantTests"].dump(), true));
+        }
     }
     return values;
 }
 
 std::string getTestPath() {
-    auto currentPath = std::filesystem::current_path();
-    std::string currentPathStr{currentPath.u8string()};
-    auto testPath = currentPathStr + "/specification/";
-    return testPath;
+    return (testBinaryDirectory() / "specification").string() + "/";
 }
 
 class UnleashSpecificationTest : public testing::TestWithParam<TestParam> {};

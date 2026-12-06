@@ -10,8 +10,8 @@ target_link_libraries(tests_opti PRIVATE unleash GTest::gtest_main
                                          nlohmann_json::nlohmann_json)
 
 include(GoogleTest)
-gtest_discover_tests(tests)
-gtest_discover_tests(tests_opti)
+gtest_discover_tests(tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+gtest_discover_tests(tests_opti WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 if(ENABLE_TEST_COVERAGE)
     target_compile_options(unleash PUBLIC -O0 -g -fprofile-arcs -ftest-coverage)
