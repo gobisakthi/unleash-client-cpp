@@ -30,9 +30,16 @@ struct StringHash {
 
 using ValueSet = std::unordered_set<std::string, StringHash, std::equal_to<std::string>>;
 
+enum class TargetingSlot : std::uint8_t {
+    Unknown = 0,
+    PublisherId,
+    CampaignId,
+};
+
 struct InConstraint {
     std::string contextName;
     ValueSet values;
+    TargetingSlot slot = TargetingSlot::Unknown;
 };
 
 struct StrategyRule {
@@ -85,6 +92,15 @@ struct FeatureIndex {
 
     [[nodiscard]] FlagEval evaluate(OptiFlagHandle handle, const Context &context,
                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    /// @brief AdServer fast path: @c publisher_id from @p publisherId; @c campaign_id not evaluated.
+    [[nodiscard]] FlagEval evaluatePublisher(OptiFlagHandle handle, std::string_view publisherId,
+                                             std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    /// @brief AdServer fast path: @c publisher_id and @c campaign_id only (no @c Context map).
+    [[nodiscard]] FlagEval evaluatePublisherCampaign(OptiFlagHandle handle, std::string_view publisherId,
+                                                     std::string_view campaignId,
+                                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 };
 
 /**
@@ -114,6 +130,20 @@ public:
      * @p defaultValue is ignored (handles always refer to a bound flag).
      */
     [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, const Context &context, bool defaultValue) const;
+
+    /**
+     * @brief Hot path for Unleash @c publisher_id only (constraint @c contextName must be @c "publisher_id").
+     * Fails when the flag also has @c campaign_id or other IN constraints. Internal rollout salt only
+     * (no @c request_id sticky). Other fields: use @ref isEnabledOpti(OptiFlagHandle, const Context &).
+     */
+    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId) const;
+
+    /**
+     * @brief Hot path for @c "publisher_id" + @c "campaign_id" IN constraints only.
+     * Internal rollout salt only (no @c request_id). Other fields: use @c Context map overload.
+     */
+    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId,
+                                     std::string_view campaignId) const;
 
     /** @brief Generation of the active snapshot; re-bind when it changes after refresh. */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;

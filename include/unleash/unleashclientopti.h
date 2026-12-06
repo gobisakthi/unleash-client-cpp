@@ -70,6 +70,13 @@ public:
      */
     bool isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context, bool defaultValue) const;
 
+    /** @brief Hot path: @c publisher_id only (see @ref fastpath::SnapshotStore::isEnabledOpti). */
+    bool isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId) const;
+
+    /** @brief Hot path: @c publisher_id + @c campaign_id (no @c Context @c properties map). */
+    bool isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId,
+                       std::string_view campaignId) const;
+
     /** @copydoc fastpath::SnapshotStore::activeSnapshotGeneration */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
@@ -82,7 +89,6 @@ private:
     std::string m_name;
     std::string m_url;
     std::string m_instanceId;
-    std::string m_environment;
     std::string m_authentication;
     bool m_registration = false;
     std::string m_cacheFilePath;
@@ -103,7 +109,6 @@ public:
     UnleashClientOpti build() { return std::move(client); }
 
     UnleashClientOptiBuilder &instanceId(std::string instanceId);
-    UnleashClientOptiBuilder &environment(std::string environment);
     UnleashClientOptiBuilder &refreshInterval(unsigned int refreshInterval);
     UnleashClientOptiBuilder &apiClient(std::shared_ptr<ApiClient> apiClient);
     UnleashClientOptiBuilder &authentication(std::string authentication);

@@ -11,6 +11,30 @@ namespace unleash::fastpath {
 namespace {
 
 const std::string kRequestIdProperty = "request_id";
+const char kPublisherIdField[] = "publisher_id";
+const char kCampaignIdField[] = "campaign_id";
+
+[[nodiscard]] TargetingSlot targetingSlotForContextName(std::string_view contextName) {
+    if (contextName == kPublisherIdField) {
+        return TargetingSlot::PublisherId;
+    }
+    if (contextName == kCampaignIdField) {
+        return TargetingSlot::CampaignId;
+    }
+    return TargetingSlot::Unknown;
+}
+
+[[nodiscard]] std::string_view targetingValue(TargetingSlot slot, std::string_view publisherId,
+                                              std::string_view campaignId, bool includeCampaign) {
+    switch (slot) {
+        case TargetingSlot::PublisherId:
+            return publisherId;
+        case TargetingSlot::CampaignId:
+            return includeCampaign ? campaignId : std::string_view{};
+        default:
+            return {};
+    }
+}
 
 [[nodiscard]] std::string_view contextFieldView(const Context &context, const std::string &field) {
     if (field == "environment") {
@@ -30,6 +54,13 @@ const std::string kRequestIdProperty = "request_id";
     }
     if (field == "currentTime") {
         return context.currentTime;
+    }
+    if (field == kPublisherIdField || field == kCampaignIdField) {
+        const auto it = context.properties.find(field);
+        if (it != context.properties.end()) {
+            return it->second;
+        }
+        return {};
     }
     const auto it = context.properties.find(field);
     if (it != context.properties.end()) {
@@ -114,6 +145,7 @@ void appendInConstraintsFromJson(StrategyRule &rule, const std::vector<nlohmann:
         }
         InConstraint constraint;
         constraint.contextName = constraintJson["contextName"].get<std::string>();
+        constraint.slot = targetingSlotForContextName(std::string_view{constraint.contextName});
         mergeInConstraint(constraint, constraintJson);
         rule.constraints.push_back(std::move(constraint));
     }
@@ -183,6 +215,86 @@ StrategyRule ruleFromStrategy(const nlohmann::json &strategyValue, const nlohman
 }
 
 thread_local std::string t_stickinessKey;
+
+[[nodiscard]] bool meetsInConstraintPubCamp(const InConstraint &constraint, std::string_view publisherId,
+                                              std::string_view campaignId, bool includeCampaign) {
+    if (constraint.slot == TargetingSlot::Unknown) {
+        return false;
+    }
+    if (constraint.values.empty()) {
+        return true;
+    }
+    const std::string_view value =
+            targetingValue(constraint.slot, publisherId, campaignId, includeCampaign);
+    if (value.empty()) {
+        return false;
+    }
+    for (const auto &candidate : constraint.values) {
+        if (candidate == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool meetsAllConstraintsPubCamp(const StrategyRule &rule, std::string_view publisherId,
+                                                std::string_view campaignId, bool includeCampaign) {
+    for (const auto &constraint : rule.constraints) {
+        if (!meetsInConstraintPubCamp(constraint, publisherId, campaignId, includeCampaign)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void appendRolloutBaseKeyPubCamp(const StrategyRule &rule, std::string_view publisherId,
+                                 std::string_view campaignId, bool includeCampaign, std::string &key) {
+    key.clear();
+    key.reserve(rule.groupId.size() + 64);
+    key.append(rule.groupId);
+    for (const auto &constraint : rule.constraints) {
+        key.push_back(':');
+        key.append(targetingValue(constraint.slot, publisherId, campaignId, includeCampaign));
+    }
+}
+
+[[nodiscard]] FlagEval evaluateCompiledPubCamp(const FeatureIndex::CompiledFlag &compiled,
+                                                 std::string_view publisherId, std::string_view campaignId,
+                                                 bool includeCampaign,
+                                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) {
+    FlagEval result;
+    result.known = true;
+    if (!compiled.enabled) {
+        return result;
+    }
+    if (compiled.strategies.empty()) {
+        result.enabled = true;
+        return result;
+    }
+    for (const auto &strategy : compiled.strategies) {
+        if (strategy.segmentResolveFailed || strategy.unsupportedStrategy) {
+            continue;
+        }
+        if (!meetsAllConstraintsPubCamp(strategy, publisherId, campaignId, includeCampaign)) {
+            continue;
+        }
+        if (strategy.rollout >= 100) {
+            result.enabled = true;
+            return result;
+        }
+        if (strategy.rollout == 0) {
+            continue;
+        }
+        appendRolloutBaseKeyPubCamp(strategy, publisherId, campaignId, includeCampaign, t_stickinessKey);
+        appendInvocationSaltBytes(t_stickinessKey,
+                                  rolloutInvocationSalt.fetch_add(1, std::memory_order_relaxed));
+        if (normalizedMurmur3(t_stickinessKey) <= strategy.rollout) {
+            result.enabled = true;
+            return result;
+        }
+    }
+    return result;
+}
 
 [[nodiscard]] FlagEval evaluateCompiled(const FeatureIndex::CompiledFlag &compiled, const Context &context,
                                           std::atomic<std::uint64_t> &rolloutInvocationSalt) {
@@ -254,6 +366,26 @@ FlagEval FeatureIndex::evaluate(OptiFlagHandle handle, const Context &context,
     return evaluateCompiled(flagsById[handle.id], context, rolloutInvocationSalt);
 }
 
+FlagEval FeatureIndex::evaluatePublisher(OptiFlagHandle handle, std::string_view publisherId,
+                                         std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (!handle.valid() || handle.snapshotGeneration != snapshotGeneration ||
+        handle.id >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiledPubCamp(flagsById[handle.id], publisherId, {}, false, rolloutInvocationSalt);
+}
+
+FlagEval FeatureIndex::evaluatePublisherCampaign(OptiFlagHandle handle, std::string_view publisherId,
+                                                 std::string_view campaignId,
+                                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (!handle.valid() || handle.snapshotGeneration != snapshotGeneration ||
+        handle.id >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiledPubCamp(flagsById[handle.id], publisherId, campaignId, true,
+                                   rolloutInvocationSalt);
+}
+
 SnapshotStore::SnapshotStore() {
     auto empty = std::make_shared<FeatureIndex>();
     m_snapshots[0] = empty;
@@ -319,6 +451,40 @@ bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, const Context &context,
     const FlagEval eval = index->evaluate(handle, context, m_rolloutInvocationSalt);
     if (!eval.known) {
         // Stale generation or out-of-range id after refresh — fail closed; re-bind handles.
+        return false;
+    }
+    return eval.enabled;
+}
+
+bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId) const {
+    if (!handle.valid()) {
+        return false;
+    }
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const FlagEval eval = index->evaluatePublisher(handle, publisherId, m_rolloutInvocationSalt);
+    if (!eval.known) {
+        return false;
+    }
+    return eval.enabled;
+}
+
+bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId,
+                                   std::string_view campaignId) const {
+    if (!handle.valid()) {
+        return false;
+    }
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const FlagEval eval =
+            index->evaluatePublisherCampaign(handle, publisherId, campaignId, m_rolloutInvocationSalt);
+    if (!eval.known) {
         return false;
     }
     return eval.enabled;

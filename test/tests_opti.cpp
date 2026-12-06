@@ -175,6 +175,97 @@ TEST(SnapshotStoreOpti, InvalidJsonKeepsPreviousSnapshot) {
     EXPECT_EQ(before, store.isEnabledOpti("feature1", context));
 }
 
+TEST(SnapshotStoreOpti, PubCampFastPathMatchesContextForPubRollout) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubRollout20Json));
+
+    const auto handle = store.bindFlag("featurex");
+    ASSERT_TRUE(handle.valid());
+
+    int fastEnabled = 0;
+    int contextEnabled = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (store.isEnabledOpti(handle, "111")) {
+            ++fastEnabled;
+        }
+        if (store.isEnabledOpti("featurex", makePubContext("111"))) {
+            ++contextEnabled;
+        }
+    }
+    EXPECT_EQ(fastEnabled, contextEnabled);
+    EXPECT_EQ(fastEnabled, 15);
+}
+
+TEST(SnapshotStoreOpti, PubCampFastPathMatchesContextForPubAndCampaign) {
+    static constexpr const char *kPubCampRollout100 = R"({
+      "features": [{
+        "name": "feature1",
+        "enabled": true,
+        "strategies": [{
+          "name": "flexibleRollout",
+          "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
+          "constraints": [
+            {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
+            {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
+          ]
+        }]
+      }]
+    })";
+
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100));
+
+    const auto handle = store.bindFlag("feature1");
+    ASSERT_TRUE(handle.valid());
+
+    const auto matching = makePubCampContext("123", "456");
+    EXPECT_TRUE(store.isEnabledOpti(handle, "123", "456"));
+    EXPECT_TRUE(store.isEnabledOpti(handle, matching));
+    EXPECT_EQ(store.isEnabledOpti(handle, "123", "456"), store.isEnabledOpti("feature1", matching));
+    EXPECT_FALSE(store.isEnabledOpti(handle, "999", "456"));
+    EXPECT_FALSE(store.isEnabledOpti(handle, "123", "999"));
+}
+
+TEST(SnapshotStoreOpti, PubOnlyFastPathFailsWhenCampaignConstraintPresent) {
+    static constexpr const char *kPubCampRollout100 = R"({
+      "features": [{
+        "name": "feature1",
+        "enabled": true,
+        "strategies": [{
+          "name": "flexibleRollout",
+          "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
+          "constraints": [
+            {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
+            {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
+          ]
+        }]
+      }]
+    })";
+
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100));
+    const auto handle = store.bindFlag("feature1");
+    EXPECT_TRUE(store.isEnabledOpti("feature1", makePubCampContext("123", "456")));
+    EXPECT_FALSE(store.isEnabledOpti(handle, "123"));
+}
+
+TEST(SnapshotStoreOpti, StaleHandlePubCampFastPathFailsClosed) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubRollout20Json));
+    const auto handle = store.bindFlag("featurex");
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubRollout20Json));
+    EXPECT_FALSE(store.isEnabledOpti(handle, "111"));
+
+    const auto rebound = store.bindFlag("featurex");
+    int enabled = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (store.isEnabledOpti(rebound, "111")) {
+            ++enabled;
+        }
+    }
+    EXPECT_EQ(enabled, 15);
+}
+
 TEST(SnapshotStoreOpti, BindFlagHandleMatchesNameLookup) {
     unleash::fastpath::SnapshotStore store;
     ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));

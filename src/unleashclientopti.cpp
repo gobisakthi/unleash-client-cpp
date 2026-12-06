@@ -20,11 +20,6 @@ UnleashClientOptiBuilder &UnleashClientOptiBuilder::instanceId(std::string insta
     return *this;
 }
 
-UnleashClientOptiBuilder &UnleashClientOptiBuilder::environment(std::string environment) {
-    client.m_environment = std::move(environment);
-    return *this;
-}
-
 UnleashClientOptiBuilder &UnleashClientOptiBuilder::refreshInterval(unsigned int refreshInterval) {
     client.m_refreshInterval = refreshInterval;
     return *this;
@@ -59,7 +54,6 @@ UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
     : m_name(std::move(other.m_name)),
       m_url(std::move(other.m_url)),
       m_instanceId(std::move(other.m_instanceId)),
-      m_environment(std::move(other.m_environment)),
       m_authentication(std::move(other.m_authentication)),
       m_registration(other.m_registration),
       m_cacheFilePath(std::move(other.m_cacheFilePath)),
@@ -84,7 +78,6 @@ UnleashClientOpti &UnleashClientOpti::operator=(UnleashClientOpti &&other) noexc
     m_name = std::move(other.m_name);
     m_url = std::move(other.m_url);
     m_instanceId = std::move(other.m_instanceId);
-    m_environment = std::move(other.m_environment);
     m_authentication = std::move(other.m_authentication);
     m_registration = other.m_registration;
     m_cacheFilePath = std::move(other.m_cacheFilePath);
@@ -173,11 +166,6 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    if (context.environment.empty() && !m_environment.empty()) {
-        Context evalContext = context;
-        evalContext.environment = m_environment;
-        return m_snapshotStore->isEnabledOpti(flag, evalContext, defaultValue);
-    }
     return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
 }
 
@@ -197,12 +185,22 @@ bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, const Con
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    if (context.environment.empty() && !m_environment.empty()) {
-        Context evalContext = context;
-        evalContext.environment = m_environment;
-        return m_snapshotStore->isEnabledOpti(handle, evalContext, defaultValue);
-    }
     return m_snapshotStore->isEnabledOpti(handle, context, defaultValue);
+}
+
+bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    return m_snapshotStore->isEnabledOpti(handle, publisherId);
+}
+
+bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId,
+                                      std::string_view campaignId) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    return m_snapshotStore->isEnabledOpti(handle, publisherId, campaignId);
 }
 
 std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
