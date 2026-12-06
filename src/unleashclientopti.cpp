@@ -176,6 +176,9 @@ bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &co
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
+    if (const fastpath::OptiFlagHandle *handle = findCachedHandle(flag); handle != nullptr) {
+        return m_snapshotStore->isEnabledOpti(*handle, context, defaultValue);
+    }
     return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
 }
 

@@ -42,7 +42,7 @@ public:
     [[nodiscard]] bool isInitialized() const { return m_isInitialized.load(std::memory_order_acquire); }
 
     /**
-     * @brief Fast path: publisher/campaign (and other) targeting plus rollout %, no mutex on read.
+     * @brief Evaluates using the internal handle cache when @p flag is in the snapshot (index path).
      * @param flag Feature toggle name.
      * @param context Evaluation context; set @c properties (e.g. @c publisher_id, @c campaign_id).
      *        Rollout % uses an internal per-invocation salt; callers do not need @c request_id.
