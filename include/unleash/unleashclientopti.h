@@ -53,7 +53,8 @@ public:
     bool isEnabledOpti(const std::string &flag, const Context &context) const;
 
     /**
-     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue when the flag is unknown.
+     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue only when the flag is
+     *        unknown to the snapshot (after cache lookup / refresh-safe resolve).
      * @return @c false when the client is not initialized.
      */
     bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
@@ -102,6 +103,8 @@ private:
     bool saveFeaturestoCache(const std::string &features) const;
     void rebuildFlagHandleCache();
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
+    /** Cache hit when fresh; otherwise @ref fastpath::SnapshotStore::bindFlag (refresh-safe). */
+    [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
 
     using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
 
