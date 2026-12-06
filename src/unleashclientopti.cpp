@@ -253,9 +253,12 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std:
     return handleIt->second;
 }
 
-void UnleashClientOpti::upsertCachedHandle(std::string_view flag,
-                                           fastpath::OptiFlagHandle handle) const {
-    const std::lock_guard cacheLock(m_flagHandleCacheMutex);
+void UnleashClientOpti::tryUpsertCachedHandle(std::string_view flag,
+                                               fastpath::OptiFlagHandle handle) const {
+    std::unique_lock cacheLock(m_flagHandleCacheMutex, std::try_to_lock);
+    if (!cacheLock.owns_lock()) {
+        return;
+    }
     auto writable = std::make_shared<FlagHandleCache>();
     if (const auto existing = std::atomic_load(&m_flagHandleCache); existing) {
         *writable = *existing;
@@ -277,7 +280,7 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std
     if (!bound.valid()) {
         return std::nullopt;
     }
-    upsertCachedHandle(flag, bound);
+    tryUpsertCachedHandle(flag, bound);
     return bound;
 }
 

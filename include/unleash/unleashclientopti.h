@@ -101,7 +101,8 @@ private:
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
     void rebuildFlagHandleCache();
-    void upsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
+    /** Best-effort; never blocks callers (used after live @ref bindFlag on cache miss/stale). */
+    void tryUpsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
     /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
