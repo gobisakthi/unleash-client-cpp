@@ -64,6 +64,7 @@ private:
     std::string m_name;
     std::string m_url;
     std::string m_instanceId;
+    std::string m_environment;
     std::string m_authentication;
     bool m_registration = false;
     std::string m_cacheFilePath;
@@ -84,6 +85,7 @@ public:
     UnleashClientOpti build() { return std::move(client); }
 
     UnleashClientOptiBuilder &instanceId(std::string instanceId);
+    UnleashClientOptiBuilder &environment(std::string environment);
     UnleashClientOptiBuilder &refreshInterval(unsigned int refreshInterval);
     UnleashClientOptiBuilder &apiClient(std::shared_ptr<ApiClient> apiClient);
     UnleashClientOptiBuilder &authentication(std::string authentication);
