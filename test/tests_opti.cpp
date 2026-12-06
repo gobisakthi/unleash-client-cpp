@@ -55,7 +55,7 @@ TEST(UnleashClientOpti, IsEnabledOptiBeforeInitReturnsFalse) {
 }
 
 TEST(UnleashClientOpti, BindFeatureIdFailsBeforeInit) {
-    const auto client = unleash::UnleashClientOpti::create("test-app", "http://127.0.0.1/unused").build();
+    auto client = unleash::UnleashClientOpti::create("test-app", "http://127.0.0.1/unused").build();
     EXPECT_FALSE(client.bindFeatureId(kAppFeature1Id, "feature1"));
 }
 
@@ -74,14 +74,15 @@ TEST(UnleashClientOpti, BindAndEvalByAppIdAfterInit) {
 
 TEST(SnapshotStoreOpti, DisabledWhenGlobalFlagOff) {
     unleash::fastpath::SnapshotStore store;
-    store.updateFromFeaturesJson(R"({"features":[{"name":"feature1","enabled":false,"strategies":[]}]})");
+    ASSERT_TRUE(store.updateFromFeaturesJson(
+            R"({"features":[{"name":"feature1","enabled":false,"strategies":[]}]})"));
 
     EXPECT_FALSE(store.isEnabledOpti(kSnapshotFeature1Id, makePubCampContext("123", "456")));
 }
 
 TEST(SnapshotStoreOpti, DisabledWhenPublisherCampaignMismatch) {
     unleash::fastpath::SnapshotStore store;
-    store.updateFromFeaturesJson(kFeatureJson);
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
 
     EXPECT_FALSE(store.isEnabledOpti(kSnapshotFeature1Id, makePubCampContext("999", "456")));
     EXPECT_FALSE(store.isEnabledOpti(kSnapshotFeature1Id, makePubCampContext("123", "999")));
@@ -89,7 +90,7 @@ TEST(SnapshotStoreOpti, DisabledWhenPublisherCampaignMismatch) {
 
 TEST(SnapshotStoreOpti, RolloutTenPercentWithoutClientRequestId) {
     unleash::fastpath::SnapshotStore store;
-    store.updateFromFeaturesJson(kFeatureJson);
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
 
     const auto context = makePubCampContext("123", "456");
     int enabledCount = 0;
@@ -165,7 +166,7 @@ TEST(SnapshotStoreOpti, BindFlagResolvesNameForStartupBind) {
 
 TEST(SnapshotStoreOpti, UnknownSnapshotIdFailsClosed) {
     unleash::fastpath::SnapshotStore store;
-    store.updateFromFeaturesJson(kFeatureJson);
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
     EXPECT_FALSE(store.isEnabledOpti(50, makePubCampContext("123", "456")));
 }
 
