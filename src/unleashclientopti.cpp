@@ -138,7 +138,6 @@ void UnleashClientOpti::initializeClient() {
         std::cerr << "Unleash ClientOpti: could not load a valid feature snapshot." << std::endl;
         return;
     }
-    rebuildFlagHandleCache();
     m_thread = std::thread(&UnleashClientOpti::periodicTask, this);
     m_isInitialized.store(true, std::memory_order_release);
 }
@@ -253,6 +252,17 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std:
     return handleIt->second;
 }
 
+void UnleashClientOpti::upsertCachedHandle(std::string_view flag,
+                                           fastpath::OptiFlagHandle handle) const {
+    auto writable = std::make_shared<FlagHandleCache>();
+    if (const auto existing = std::atomic_load(&m_flagHandleCache); existing) {
+        *writable = *existing;
+    }
+    std::string key(flag);
+    writable->insert_or_assign(std::move(key), handle);
+    std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(writable)));
+}
+
 std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std::string_view flag) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return std::nullopt;
@@ -266,6 +276,7 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std
     if (!bound.valid()) {
         return std::nullopt;
     }
+    upsertCachedHandle(flag, bound);
     return bound;
 }
 

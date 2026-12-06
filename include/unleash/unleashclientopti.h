@@ -60,8 +60,8 @@ public:
     bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
 
     /**
-     * @brief Resolves a flag name to a handle (optional; cache is rebuilt on init and each refresh).
-     * Prefer @ref bindFlag for minimum hot-path latency; string-name pub/camp overloads use the cache.
+     * @brief Resolves a flag name to a handle (optional).
+     * String-name overloads bind lazily on first use and cache the handle; full cache rebuild runs on refresh.
      */
     [[nodiscard]] fastpath::OptiFlagHandle bindFlag(std::string_view flag) const;
 
@@ -81,8 +81,7 @@ public:
                        std::string_view campaignId) const;
 
     /**
-     * @brief AdServer API: flag name + @c publisher_id; uses internal handle cache (one map lookup).
-     * Cache is rebuilt on @ref initializeClient() and each successful refresh.
+     * @brief AdServer API: flag name + @c publisher_id (lazy internal @ref bindFlag on first use).
      */
     bool isEnabledOpti(std::string_view flag, std::string_view publisherId) const;
 
@@ -102,8 +101,9 @@ private:
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
     void rebuildFlagHandleCache();
+    void upsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
-    /** Cache hit when fresh; otherwise @ref fastpath::SnapshotStore::bindFlag (refresh-safe). */
+    /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
 
     using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
