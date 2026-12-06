@@ -47,16 +47,19 @@ public:
      */
     bool bindFeatureId(std::uint32_t appFeatureId, std::string_view unleashFeatureName);
 
-    /** @brief Evaluates using an empty @ref Context (strategies without properties / global rollout). */
-    bool isEnabledOpti(std::uint32_t featureId) const;
+    /** @brief Global / empty @ref Context (no @c publisher_id or @c campaign_id on the request). */
+    [[nodiscard]] bool isFeatureEnabled(std::uint32_t featureId) const;
 
-    bool isEnabledOpti(std::uint32_t featureId, const Context &context) const;
+    [[nodiscard]] bool isFeatureEnabled(std::uint32_t featureId, const Context &context) const;
 
-    /** @brief @c publisher_id fast path (see @ref fastpath::SnapshotStore::isEnabledOpti). */
-    bool isEnabledOpti(std::uint32_t featureId, std::string_view publisherId) const;
+    /** @brief @c publisher_id only; @c campaign_id constraints are not supplied. */
+    [[nodiscard]] bool isPubFeatureEnabled(std::uint32_t featureId, std::string_view publisherId) const;
 
-    bool isEnabledOpti(std::uint32_t featureId, std::string_view publisherId,
-                       std::string_view campaignId) const;
+    /** @brief @c campaign_id only; @c publisher_id constraints are not supplied. */
+    [[nodiscard]] bool isCampFeatureEnabled(std::uint32_t featureId, std::string_view campaignId) const;
+
+    [[nodiscard]] bool isPubCampFeatureEnabled(std::uint32_t featureId, std::string_view publisherId,
+                                               std::string_view campaignId) const;
 
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 

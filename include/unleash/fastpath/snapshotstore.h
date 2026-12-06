@@ -120,6 +120,10 @@ struct FeatureIndex {
     [[nodiscard]] FlagEval evaluateByIdPublisher(std::uint32_t flagId, std::string_view publisherId,
                                                  std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 
+    /// @brief @c campaign_id only; @c publisher_id constraints are not supplied.
+    [[nodiscard]] FlagEval evaluateByIdCampaign(std::uint32_t flagId, std::string_view campaignId,
+                                                std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
     [[nodiscard]] FlagEval evaluateByIdPublisherCampaign(std::uint32_t flagId, std::string_view publisherId,
                                                          std::string_view campaignId,
                                                          std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
@@ -155,37 +159,40 @@ public:
     /// @return @c true when JSON was parsed and a new snapshot was published.
     [[nodiscard]] bool updateFromFeaturesJson(std::string_view featuresJson);
 
-    /**
-     * @brief Evaluates compiled flag @p flagId (dense snapshot index). Unknown or out-of-range ids fail closed.
-     */
-    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId) const;
+    /** @brief Dense snapshot index @p flagId; unknown or out-of-range ids fail closed. */
+    [[nodiscard]] bool isFeatureEnabled(std::uint32_t flagId) const;
 
-    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, const Context &context) const;
+    [[nodiscard]] bool isFeatureEnabled(std::uint32_t flagId, const Context &context) const;
 
-    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, std::string_view publisherId) const;
+    [[nodiscard]] bool isPubFeatureEnabled(std::uint32_t flagId, std::string_view publisherId) const;
 
-    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, std::string_view publisherId,
-                                     std::string_view campaignId) const;
+    [[nodiscard]] bool isCampFeatureEnabled(std::uint32_t flagId, std::string_view campaignId) const;
+
+    [[nodiscard]] bool isPubCampFeatureEnabled(std::uint32_t flagId, std::string_view publisherId,
+                                               std::string_view campaignId) const;
 
     /**
      * @brief One active-snapshot load: maps @p appFeatureId through @p boundSnapshotFlagIds then evaluates.
-     *        Binding table is refreshed before each snapshot flip (see @ref UnleashClientOpti).
      */
-    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
-                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds) const;
+    [[nodiscard]] bool evaluateBoundFeature(std::uint32_t appFeatureId,
+                                            const std::vector<std::uint32_t> &boundSnapshotFlagIds) const;
 
-    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
-                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                          const Context &context) const;
+    [[nodiscard]] bool evaluateBoundFeature(std::uint32_t appFeatureId,
+                                            const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                            const Context &context) const;
 
-    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
-                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                          std::string_view publisherId) const;
+    [[nodiscard]] bool evaluateBoundPubFeature(std::uint32_t appFeatureId,
+                                               const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                               std::string_view publisherId) const;
 
-    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
-                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                          std::string_view publisherId,
-                                          std::string_view campaignId) const;
+    [[nodiscard]] bool evaluateBoundCampFeature(std::uint32_t appFeatureId,
+                                                const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                                std::string_view campaignId) const;
+
+    [[nodiscard]] bool evaluateBoundPubCampFeature(std::uint32_t appFeatureId,
+                                                   const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                                   std::string_view publisherId,
+                                                   std::string_view campaignId) const;
 
     /** @brief Resolves a Unleash feature name at bind time (not for per-request use). */
     [[nodiscard]] OptiFlagHandle bindFlag(std::string_view flagName) const;
