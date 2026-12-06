@@ -235,6 +235,7 @@ void UnleashClientOpti::rebuildFlagHandleCache() {
                            fastpath::OptiFlagHandle{entry.second, index->snapshotGeneration});
         }
     }
+    const std::lock_guard cacheLock(m_flagHandleCacheMutex);
     std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(cache)));
 }
 
@@ -254,12 +255,12 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std:
 
 void UnleashClientOpti::upsertCachedHandle(std::string_view flag,
                                            fastpath::OptiFlagHandle handle) const {
+    const std::lock_guard cacheLock(m_flagHandleCacheMutex);
     auto writable = std::make_shared<FlagHandleCache>();
     if (const auto existing = std::atomic_load(&m_flagHandleCache); existing) {
         *writable = *existing;
     }
-    std::string key(flag);
-    writable->insert_or_assign(std::move(key), handle);
+    writable->insert_or_assign(std::string(flag), handle);
     std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(writable)));
 }
 

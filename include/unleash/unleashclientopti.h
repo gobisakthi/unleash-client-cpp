@@ -120,6 +120,7 @@ private:
     std::atomic<bool> m_isInitialized{false};
     std::mutex m_initMutex;
     std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
+    mutable std::mutex m_flagHandleCacheMutex;
     mutable std::shared_ptr<const FlagHandleCache> m_flagHandleCache;
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
