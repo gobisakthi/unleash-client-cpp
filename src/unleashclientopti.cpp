@@ -48,7 +48,8 @@ UnleashClientOptiBuilder &UnleashClientOptiBuilder::cacheFilePath(std::string ca
 UnleashClientOpti::UnleashClientOpti(std::string name, std::string url)
     : m_name(std::move(name)),
       m_url(std::move(url)),
-      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()) {}
+      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()),
+      m_flagHandleCache(std::make_shared<FlagHandleCache>()) {}
 
 UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
     : m_name(std::move(other.m_name)),
@@ -63,6 +64,8 @@ UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
       m_isInitialized(other.m_isInitialized.load()),
       m_snapshotStore(std::move(other.m_snapshotStore)),
       m_apiClient(std::move(other.m_apiClient)) {
+    std::atomic_store(&m_flagHandleCache, std::atomic_load(&other.m_flagHandleCache));
+    std::atomic_store(&other.m_flagHandleCache, std::make_shared<FlagHandleCache>());
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
 }
@@ -86,6 +89,8 @@ UnleashClientOpti &UnleashClientOpti::operator=(UnleashClientOpti &&other) noexc
     m_stopThread.store(other.m_stopThread.load());
     m_isInitialized.store(other.m_isInitialized.load());
     m_snapshotStore = std::move(other.m_snapshotStore);
+    std::atomic_store(&m_flagHandleCache, std::atomic_load(&other.m_flagHandleCache));
+    std::atomic_store(&other.m_flagHandleCache, std::make_shared<FlagHandleCache>());
     m_apiClient = std::move(other.m_apiClient);
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
@@ -133,6 +138,7 @@ void UnleashClientOpti::initializeClient() {
         std::cerr << "Unleash ClientOpti: could not load a valid feature snapshot." << std::endl;
         return;
     }
+    rebuildFlagHandleCache();
     m_thread = std::thread(&UnleashClientOpti::periodicTask, this);
     m_isInitialized.store(true, std::memory_order_release);
 }
@@ -149,9 +155,13 @@ void UnleashClientOpti::periodicTask() {
                 saveFeaturestoCache(featuresResponse);
                 if (!m_snapshotStore->updateFromFeaturesJson(featuresResponse)) {
                     std::cerr << "Unleash ClientOpti: refresh ignored invalid feature JSON." << std::endl;
+                } else {
+                    rebuildFlagHandleCache();
                 }
             } else if (!loadFeaturesFromCache()) {
                 std::cerr << "Unleash ClientOpti: refresh failed (empty response, no cache)." << std::endl;
+            } else {
+                rebuildFlagHandleCache();
             }
         }
     }
@@ -208,6 +218,56 @@ std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
         return 0;
     }
     return m_snapshotStore->activeSnapshotGeneration();
+}
+
+void UnleashClientOpti::rebuildFlagHandleCache() {
+    auto cache = std::make_shared<FlagHandleCache>();
+    const auto index = m_snapshotStore->activeIndex();
+    if (index) {
+        cache->reserve(index->flagNameToId.size());
+        for (const auto &entry : index->flagNameToId) {
+            cache->emplace(entry.first,
+                           fastpath::OptiFlagHandle{entry.second, index->snapshotGeneration});
+        }
+    }
+    std::atomic_store(&m_flagHandleCache, std::shared_ptr<const FlagHandleCache>(std::move(cache)));
+}
+
+const fastpath::OptiFlagHandle *UnleashClientOpti::findCachedHandle(std::string_view flag) const {
+    const auto cache = std::atomic_load(&m_flagHandleCache);
+    if (!cache || cache->empty()) {
+        return nullptr;
+    }
+    thread_local std::string lookupKey;
+    lookupKey.assign(flag.data(), flag.size());
+    const auto handleIt = cache->find(lookupKey);
+    if (handleIt == cache->end()) {
+        return nullptr;
+    }
+    return &handleIt->second;
+}
+
+bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const fastpath::OptiFlagHandle *handle = findCachedHandle(flag);
+    if (handle == nullptr) {
+        return false;
+    }
+    return m_snapshotStore->isEnabledOpti(*handle, publisherId);
+}
+
+bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId,
+                                      std::string_view campaignId) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const fastpath::OptiFlagHandle *handle = findCachedHandle(flag);
+    if (handle == nullptr) {
+        return false;
+    }
+    return m_snapshotStore->isEnabledOpti(*handle, publisherId, campaignId);
 }
 
 bool UnleashClientOpti::loadFeaturesFromCache() {

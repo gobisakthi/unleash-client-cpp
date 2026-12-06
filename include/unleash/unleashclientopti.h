@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 
 namespace unleash {
 
@@ -57,8 +58,8 @@ public:
     bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
 
     /**
-     * @brief Resolves a flag name to an integer handle (call once per flag after @ref initializeClient()).
-     * Re-bind after Unleash config refresh when @ref fastpath::OptiFlagHandle::snapshotGeneration is stale.
+     * @brief Resolves a flag name to a handle (optional; cache is rebuilt on init and each refresh).
+     * Prefer @ref bindFlag for minimum hot-path latency; string-name pub/camp overloads use the cache.
      */
     [[nodiscard]] fastpath::OptiFlagHandle bindFlag(std::string_view flag) const;
 
@@ -77,6 +78,19 @@ public:
     bool isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId,
                        std::string_view campaignId) const;
 
+    /**
+     * @brief AdServer API: flag name + @c publisher_id; uses internal handle cache (one map lookup).
+     * Cache is rebuilt on @ref initializeClient() and each successful refresh.
+     */
+    bool isEnabledOpti(std::string_view flag, std::string_view publisherId) const;
+
+    /**
+     * @brief AdServer API: flag name + pub/camp; uses internal handle cache (one map lookup).
+     * Slightly slower than the @ref OptiFlagHandle overload; no caller-side @ref bindFlag.
+     */
+    bool isEnabledOpti(std::string_view flag, std::string_view publisherId,
+                       std::string_view campaignId) const;
+
     /** @copydoc fastpath::SnapshotStore::activeSnapshotGeneration */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
@@ -85,6 +99,10 @@ private:
     void periodicTask();
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
+    void rebuildFlagHandleCache();
+    [[nodiscard]] const fastpath::OptiFlagHandle *findCachedHandle(std::string_view flag) const;
+
+    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
 
     std::string m_name;
     std::string m_url;
@@ -98,6 +116,7 @@ private:
     std::atomic<bool> m_isInitialized{false};
     std::mutex m_initMutex;
     std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
+    mutable std::shared_ptr<const FlagHandleCache> m_flagHandleCache;
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
 };
