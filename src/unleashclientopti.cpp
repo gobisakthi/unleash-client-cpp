@@ -274,7 +274,10 @@ std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std:
     if (cache == nullptr || cache->empty()) {
         return std::nullopt;
     }
-    const auto handleIt = cache->find(flag);
+    // C++17/GCC 11: unordered_map has no heterogeneous find; reuse a thread_local key buffer.
+    thread_local std::string lookupKey;
+    lookupKey.assign(flag.data(), flag.size());
+    const auto handleIt = cache->find(lookupKey);
     if (handleIt == cache->end()) {
         return std::nullopt;
     }
