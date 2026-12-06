@@ -47,19 +47,26 @@ public:
      */
     bool bindFeatureId(std::uint32_t appFeatureId, std::string_view unleashFeatureName);
 
-    /** @brief Global / empty @ref Context (no @c publisher_id or @c campaign_id on the request). */
-    [[nodiscard]] bool isFeatureEnabled(std::uint32_t featureId) const;
+    /**
+     * @brief @return @c {enabled, fullRollout} — @c fullRollout is @c true when the decision used @c rollout 100%
+     *         (no partial rollout bucket).
+     */
+    [[nodiscard]] fastpath::FeatureEnablement isFeatureEnabled(std::uint32_t featureId) const;
 
-    [[nodiscard]] bool isFeatureEnabled(std::uint32_t featureId, const Context &context) const;
+    [[nodiscard]] fastpath::FeatureEnablement isFeatureEnabled(std::uint32_t featureId,
+                                                                 const Context &context) const;
 
     /** @brief @c publisher_id only; @c campaign_id constraints are not supplied. */
-    [[nodiscard]] bool isPubFeatureEnabled(std::uint32_t featureId, std::string_view publisherId) const;
+    [[nodiscard]] fastpath::FeatureEnablement isPubFeatureEnabled(std::uint32_t featureId,
+                                                                  std::string_view publisherId) const;
 
     /** @brief @c campaign_id only; @c publisher_id constraints are not supplied. */
-    [[nodiscard]] bool isCampFeatureEnabled(std::uint32_t featureId, std::string_view campaignId) const;
+    [[nodiscard]] fastpath::FeatureEnablement isCampFeatureEnabled(std::uint32_t featureId,
+                                                                     std::string_view campaignId) const;
 
-    [[nodiscard]] bool isPubCampFeatureEnabled(std::uint32_t featureId, std::string_view publisherId,
-                                               std::string_view campaignId) const;
+    [[nodiscard]] fastpath::FeatureEnablement isPubCampFeatureEnabled(std::uint32_t featureId,
+                                                                      std::string_view publisherId,
+                                                                      std::string_view campaignId) const;
 
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 

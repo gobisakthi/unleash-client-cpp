@@ -330,6 +330,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
     }
     if (compiled.strategies.empty()) {
         result.enabled = true;
+        result.fullRollout = true;
         return result;
     }
     for (const auto &strategy : compiled.strategies) {
@@ -342,6 +343,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
         }
         if (strategy.rollout >= 100) {
             result.enabled = true;
+            result.fullRollout = true;
             return result;
         }
         if (strategy.rollout == 0) {
@@ -351,6 +353,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
         if (rolloutStickinessBucketPubCamp(strategy, publisherId, campaignId, includePublisher,
                                            includeCampaign) <= strategy.rollout) {
             result.enabled = true;
+            result.fullRollout = false;
             return result;
         }
     }
@@ -366,6 +369,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
     }
     if (compiled.strategies.empty()) {
         result.enabled = true;
+        result.fullRollout = true;
         return result;
     }
     for (const auto &strategy : compiled.strategies) {
@@ -377,6 +381,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
         }
         if (strategy.rollout >= 100) {
             result.enabled = true;
+            result.fullRollout = true;
             return result;
         }
         if (strategy.rollout == 0) {
@@ -385,6 +390,7 @@ void writeRolloutSaltBytes(char (&saltBytes)[8], const std::uint64_t salt) {
         (void)rolloutInvocationSalt;
         if (rolloutStickinessBucketContext(strategy, context) <= strategy.rollout) {
             result.enabled = true;
+            result.fullRollout = false;
             return result;
         }
     }
@@ -519,7 +525,14 @@ FlagEval FeatureIndex::evaluateByIdPublisherCampaign(const std::uint32_t flagId,
 
 namespace {
 
-[[nodiscard]] bool evalToBool(const FlagEval &eval) { return eval.known && eval.enabled; }
+[[nodiscard]] FeatureEnablement evalToFeatureEnablement(const FlagEval &eval) {
+    if (!eval.known) {
+        return {false, false};
+    }
+    return {eval.enabled, eval.fullRollout};
+}
+
+[[nodiscard]] constexpr FeatureEnablement kFeatureEnablementFalse{false, false};
 
 [[nodiscard]] std::optional<std::uint32_t> boundSnapshotFlagId(
         std::uint32_t appFeatureId, const std::vector<std::uint32_t> &boundSnapshotFlagIds,
@@ -584,115 +597,120 @@ OptiFlagHandle SnapshotStore::bindFlag(std::string_view flagName) const {
     return OptiFlagHandle{*flagId, index->snapshotGeneration};
 }
 
-bool SnapshotStore::isFeatureEnabled(const std::uint32_t flagId) const {
+FeatureEnablement SnapshotStore::isFeatureEnabled(const std::uint32_t flagId) const {
     static const Context kEmptyContext;
     return isFeatureEnabled(flagId, kEmptyContext);
 }
 
-bool SnapshotStore::isFeatureEnabled(const std::uint32_t flagId, const Context &context) const {
+FeatureEnablement SnapshotStore::isFeatureEnabled(const std::uint32_t flagId, const Context &context) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateById(flagId, context, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateById(flagId, context, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::isPubFeatureEnabled(const std::uint32_t flagId, std::string_view publisherId) const {
+FeatureEnablement SnapshotStore::isPubFeatureEnabled(const std::uint32_t flagId,
+                                                       std::string_view publisherId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateByIdPublisher(flagId, publisherId, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(
+            index->evaluateByIdPublisher(flagId, publisherId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::isCampFeatureEnabled(const std::uint32_t flagId, std::string_view campaignId) const {
+FeatureEnablement SnapshotStore::isCampFeatureEnabled(const std::uint32_t flagId,
+                                                        std::string_view campaignId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateByIdCampaign(flagId, campaignId, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateByIdCampaign(flagId, campaignId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::isPubCampFeatureEnabled(const std::uint32_t flagId, std::string_view publisherId,
-                                            std::string_view campaignId) const {
+FeatureEnablement SnapshotStore::isPubCampFeatureEnabled(const std::uint32_t flagId,
+                                                           std::string_view publisherId,
+                                                           std::string_view campaignId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(
-            index->evaluateByIdPublisherCampaign(flagId, publisherId, campaignId, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateByIdPublisherCampaign(
+            flagId, publisherId, campaignId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::evaluateBoundFeature(const std::uint32_t appFeatureId,
-                                         const std::vector<std::uint32_t> &boundSnapshotFlagIds) const {
+FeatureEnablement SnapshotStore::evaluateBoundFeature(
+        const std::uint32_t appFeatureId, const std::vector<std::uint32_t> &boundSnapshotFlagIds) const {
     static const Context kEmptyContext;
     return evaluateBoundFeature(appFeatureId, boundSnapshotFlagIds, kEmptyContext);
 }
 
-bool SnapshotStore::evaluateBoundFeature(const std::uint32_t appFeatureId,
-                                         const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                         const Context &context) const {
+FeatureEnablement SnapshotStore::evaluateBoundFeature(const std::uint32_t appFeatureId,
+                                                      const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                                      const Context &context) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
     const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
     if (!flagId) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateById(*flagId, context, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateById(*flagId, context, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::evaluateBoundPubFeature(const std::uint32_t appFeatureId,
-                                            const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                            std::string_view publisherId) const {
+FeatureEnablement SnapshotStore::evaluateBoundPubFeature(
+        const std::uint32_t appFeatureId, const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+        std::string_view publisherId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
     const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
     if (!flagId) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateByIdPublisher(*flagId, publisherId, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(
+            index->evaluateByIdPublisher(*flagId, publisherId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::evaluateBoundCampFeature(const std::uint32_t appFeatureId,
-                                             const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                             std::string_view campaignId) const {
+FeatureEnablement SnapshotStore::evaluateBoundCampFeature(
+        const std::uint32_t appFeatureId, const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+        std::string_view campaignId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
     const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
     if (!flagId) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateByIdCampaign(*flagId, campaignId, m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateByIdCampaign(*flagId, campaignId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::evaluateBoundPubCampFeature(const std::uint32_t appFeatureId,
-                                                const std::vector<std::uint32_t> &boundSnapshotFlagIds,
-                                                std::string_view publisherId,
-                                                std::string_view campaignId) const {
+FeatureEnablement SnapshotStore::evaluateBoundPubCampFeature(const std::uint32_t appFeatureId,
+                                                             const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                                             std::string_view publisherId,
+                                                             std::string_view campaignId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
-        return false;
+        return kFeatureEnablementFalse;
     }
     const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
     if (!flagId) {
-        return false;
+        return kFeatureEnablementFalse;
     }
-    return evalToBool(index->evaluateByIdPublisherCampaign(*flagId, publisherId, campaignId,
-                                                           m_rolloutInvocationSalt));
+    return evalToFeatureEnablement(index->evaluateByIdPublisherCampaign(*flagId, publisherId, campaignId,
+                                                                        m_rolloutInvocationSalt));
 }
 
 std::uint32_t SnapshotStore::activeSnapshotGeneration() const {

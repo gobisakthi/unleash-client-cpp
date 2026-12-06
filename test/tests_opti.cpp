@@ -28,6 +28,23 @@ constexpr const char *kFeatureJson = R"({
   }]
 })";
 
+constexpr const char *kPubCampRollout100Json = R"({
+  "features": [{
+    "name": "feature1",
+    "enabled": true,
+    "strategies": [{
+      "name": "flexibleRollout",
+      "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
+      "constraints": [
+        {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
+        {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
+      ]
+    }]
+  }]
+})";
+
+[[nodiscard]] bool isEnabled(const unleash::fastpath::FeatureEnablement &result) { return result.first; }
+
 unleash::Context makePubCampContext(std::string publisherId, std::string campaignId) {
     unleash::Context context;
     context.properties["publisher_id"] = std::move(publisherId);
@@ -52,7 +69,7 @@ private:
 TEST(UnleashClientOpti, IsFeatureEnabledBeforeInitReturnsFalse) {
     const auto client = unleash::UnleashClientOpti::create("test-app", "http://127.0.0.1/unused").build();
     EXPECT_FALSE(client.isInitialized());
-    EXPECT_FALSE(client.isFeatureEnabled(kAppFeature1Id, makePubCampContext("123", "456")));
+    EXPECT_FALSE(isEnabled(client.isFeatureEnabled(kAppFeature1Id, makePubCampContext("123", "456"))));
 }
 
 TEST(UnleashClientOpti, BindFeatureIdFailsBeforeInit) {
@@ -68,9 +85,9 @@ TEST(UnleashClientOpti, BindAndEvalByAppIdAfterInit) {
     client.initializeClient();
     ASSERT_TRUE(client.isInitialized());
     ASSERT_TRUE(client.bindFeatureId(kAppFeature1Id, "feature1"));
-    EXPECT_TRUE(client.isPubCampFeatureEnabled(kAppFeature1Id, "123", "456"));
-    EXPECT_FALSE(client.isPubCampFeatureEnabled(kAppFeature1Id, "999", "456"));
-    EXPECT_FALSE(client.isPubCampFeatureEnabled(kAppFeature1Id + 99, "123", "456"));
+    EXPECT_TRUE(isEnabled(client.isPubCampFeatureEnabled(kAppFeature1Id, "123", "456")));
+    EXPECT_FALSE(isEnabled(client.isPubCampFeatureEnabled(kAppFeature1Id, "999", "456")));
+    EXPECT_FALSE(isEnabled(client.isPubCampFeatureEnabled(kAppFeature1Id + 99, "123", "456")));
 }
 
 TEST(SnapshotStoreOpti, DisabledWhenGlobalFlagOff) {
@@ -78,15 +95,15 @@ TEST(SnapshotStoreOpti, DisabledWhenGlobalFlagOff) {
     ASSERT_TRUE(store.updateFromFeaturesJson(
             R"({"features":[{"name":"feature1","enabled":false,"strategies":[]}]})"));
 
-    EXPECT_FALSE(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456")));
+    EXPECT_FALSE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456"))));
 }
 
 TEST(SnapshotStoreOpti, DisabledWhenPublisherCampaignMismatch) {
     unleash::fastpath::SnapshotStore store;
     ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
 
-    EXPECT_FALSE(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("999", "456")));
-    EXPECT_FALSE(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "999")));
+    EXPECT_FALSE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("999", "456"))));
+    EXPECT_FALSE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "999"))));
 }
 
 TEST(SnapshotStoreOpti, RolloutTenPercentWithoutClientRequestId) {
@@ -96,7 +113,7 @@ TEST(SnapshotStoreOpti, RolloutTenPercentWithoutClientRequestId) {
     const auto context = makePubCampContext("123", "456");
     int enabledCount = 0;
     for (int i = 0; i < 50; ++i) {
-        if (store.isFeatureEnabled(kSnapshotFeature1Id, context)) {
+        if (isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, context))) {
             ++enabledCount;
         }
     }
@@ -104,73 +121,41 @@ TEST(SnapshotStoreOpti, RolloutTenPercentWithoutClientRequestId) {
     EXPECT_GT(enabledCount, 0);
 }
 
-TEST(SnapshotStoreOpti, PubCampFastPathBySnapshotId) {
-    static constexpr const char *kPubCampRollout100 = R"({
-      "features": [{
-        "name": "feature1",
-        "enabled": true,
-        "strategies": [{
-          "name": "flexibleRollout",
-          "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
-          "constraints": [
-            {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
-            {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
-          ]
-        }]
-      }]
-    })";
-
+TEST(SnapshotStoreOpti, PartialRolloutReportsNotFullRollout) {
     unleash::fastpath::SnapshotStore store;
-    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100));
+    ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
 
-    EXPECT_TRUE(store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "123", "456"));
-    EXPECT_FALSE(store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "999", "456"));
-    EXPECT_FALSE(store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "123", "999"));
-    EXPECT_FALSE(store.isPubCampFeatureEnabled(kSnapshotFeature1Id + 99, "123", "456"));
+    const unleash::fastpath::FeatureEnablement result =
+            store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "123", "456");
+    if (result.first) {
+        EXPECT_FALSE(result.second);
+    }
+}
+
+TEST(SnapshotStoreOpti, PubCampFastPathBySnapshotId) {
+    unleash::fastpath::SnapshotStore store;
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100Json));
+
+    const auto match = store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "123", "456");
+    EXPECT_TRUE(match.first);
+    EXPECT_TRUE(match.second);
+    EXPECT_FALSE(isEnabled(store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "999", "456")));
+    EXPECT_FALSE(isEnabled(store.isPubCampFeatureEnabled(kSnapshotFeature1Id, "123", "999")));
+    EXPECT_FALSE(isEnabled(store.isPubCampFeatureEnabled(kSnapshotFeature1Id + 99, "123", "456")));
 }
 
 TEST(SnapshotStoreOpti, PubOnlyFastPathFailsWhenCampaignConstraintPresent) {
-    static constexpr const char *kPubCampRollout100 = R"({
-      "features": [{
-        "name": "feature1",
-        "enabled": true,
-        "strategies": [{
-          "name": "flexibleRollout",
-          "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
-          "constraints": [
-            {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
-            {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
-          ]
-        }]
-      }]
-    })";
-
     unleash::fastpath::SnapshotStore store;
-    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100));
-    EXPECT_TRUE(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456")));
-    EXPECT_FALSE(store.isPubFeatureEnabled(kSnapshotFeature1Id, "123"));
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100Json));
+    EXPECT_TRUE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456"))));
+    EXPECT_FALSE(isEnabled(store.isPubFeatureEnabled(kSnapshotFeature1Id, "123")));
 }
 
 TEST(SnapshotStoreOpti, CampOnlyFastPathFailsWhenPublisherConstraintPresent) {
-    static constexpr const char *kPubCampRollout100 = R"({
-      "features": [{
-        "name": "feature1",
-        "enabled": true,
-        "strategies": [{
-          "name": "flexibleRollout",
-          "parameters": {"groupId": "g1", "rollout": "100", "stickiness": "default"},
-          "constraints": [
-            {"contextName": "publisher_id", "operator": "IN", "values": ["123"]},
-            {"contextName": "campaign_id", "operator": "IN", "values": ["456"]}
-          ]
-        }]
-      }]
-    })";
-
     unleash::fastpath::SnapshotStore store;
-    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100));
-    EXPECT_TRUE(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456")));
-    EXPECT_FALSE(store.isCampFeatureEnabled(kSnapshotFeature1Id, "456"));
+    ASSERT_TRUE(store.updateFromFeaturesJson(kPubCampRollout100Json));
+    EXPECT_TRUE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, makePubCampContext("123", "456"))));
+    EXPECT_FALSE(isEnabled(store.isCampFeatureEnabled(kSnapshotFeature1Id, "456")));
 }
 
 TEST(SnapshotStoreOpti, BindFlagResolvesNameForStartupBind) {
@@ -183,14 +168,13 @@ TEST(SnapshotStoreOpti, BindFlagResolvesNameForStartupBind) {
 
     unleash::Context context = makePubCampContext("123", "456");
     context.properties["request_id"] = "parity-check";
-    EXPECT_EQ(store.isFeatureEnabled(handle.id, context),
-              store.isFeatureEnabled(kSnapshotFeature1Id, context));
+    EXPECT_EQ(store.isFeatureEnabled(handle.id, context), store.isFeatureEnabled(kSnapshotFeature1Id, context));
 }
 
 TEST(SnapshotStoreOpti, UnknownSnapshotIdFailsClosed) {
     unleash::fastpath::SnapshotStore store;
     ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
-    EXPECT_FALSE(store.isFeatureEnabled(50, makePubCampContext("123", "456")));
+    EXPECT_FALSE(isEnabled(store.isFeatureEnabled(50, makePubCampContext("123", "456"))));
 }
 
 TEST(SnapshotStoreOpti, OpenAddressFlagNameLookupManyFeatures) {
@@ -213,7 +197,9 @@ TEST(SnapshotStoreOpti, OpenAddressFlagNameLookupManyFeatures) {
         const auto handle = store.bindFlag(name);
         ASSERT_TRUE(handle.valid()) << name;
         EXPECT_EQ(handle.id, static_cast<std::uint32_t>(i));
-        EXPECT_TRUE(store.isFeatureEnabled(static_cast<std::uint32_t>(i), context));
+        const auto result = store.isFeatureEnabled(static_cast<std::uint32_t>(i), context);
+        EXPECT_TRUE(result.first);
+        EXPECT_TRUE(result.second);
     }
     EXPECT_FALSE(store.bindFlag("feature_not_present").valid());
 }
@@ -224,14 +210,15 @@ TEST(SnapshotStoreOpti, SnapshotDenseIdStableAcrossRefresh) {
 
     unleash::Context context = makePubCampContext("123", "456");
     context.properties["request_id"] = "sticky";
-    EXPECT_TRUE(store.isFeatureEnabled(kSnapshotFeature1Id, context));
+    EXPECT_TRUE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, context)));
 
     ASSERT_TRUE(store.updateFromFeaturesJson(kFeatureJson));
-    EXPECT_TRUE(store.isFeatureEnabled(kSnapshotFeature1Id, context));
+    EXPECT_TRUE(isEnabled(store.isFeatureEnabled(kSnapshotFeature1Id, context)));
 }
 
 TEST(Murmur3Hash, JoinMatchesConcatenationForRolloutKeyShape) {
-    const std::string_view parts[] = {"adserver-test", ":", "123", ":", "456", std::string_view("\0\1\2\3\4\5\6\7", 8)};
+    const std::string_view parts[] = {"adserver-test", ":", "123", ":", "456",
+                                      std::string_view("\0\1\2\3\4\5\6\7", 8)};
     std::string concat;
     concat.reserve(64);
     for (const std::string_view part : parts) {
@@ -260,5 +247,5 @@ TEST(SnapshotStoreOpti, OptiFlagHandleStaleAfterRefresh) {
     EXPECT_NE(handle.snapshotGeneration, rebound.snapshotGeneration);
     const unleash::fastpath::FlagEval fresh = index->evaluate(rebound, context, rolloutSalt);
     EXPECT_TRUE(fresh.known);
-    EXPECT_TRUE(store.isFeatureEnabled(rebound.id, context));
+    EXPECT_TRUE(isEnabled(store.isFeatureEnabled(rebound.id, context)));
 }

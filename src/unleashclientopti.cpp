@@ -196,44 +196,45 @@ void UnleashClientOpti::refreshFeatureBindings(const fastpath::FeatureIndex &ind
     }
 }
 
-bool UnleashClientOpti::isFeatureEnabled(const std::uint32_t featureId) const {
+fastpath::FeatureEnablement UnleashClientOpti::isFeatureEnabled(const std::uint32_t featureId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
+        return {false, false};
     }
     return m_snapshotStore->evaluateBoundFeature(featureId, m_boundSnapshotFlagIds);
 }
 
-bool UnleashClientOpti::isFeatureEnabled(const std::uint32_t featureId, const Context &context) const {
+fastpath::FeatureEnablement UnleashClientOpti::isFeatureEnabled(const std::uint32_t featureId,
+                                                                  const Context &context) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
+        return {false, false};
     }
     return m_snapshotStore->evaluateBoundFeature(featureId, m_boundSnapshotFlagIds, context);
 }
 
-bool UnleashClientOpti::isPubFeatureEnabled(const std::uint32_t featureId,
-                                            std::string_view publisherId) const {
+fastpath::FeatureEnablement UnleashClientOpti::isPubFeatureEnabled(const std::uint32_t featureId,
+                                                                     std::string_view publisherId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
+        return {false, false};
     }
     return m_snapshotStore->evaluateBoundPubFeature(featureId, m_boundSnapshotFlagIds, publisherId);
 }
 
-bool UnleashClientOpti::isCampFeatureEnabled(const std::uint32_t featureId,
-                                             std::string_view campaignId) const {
+fastpath::FeatureEnablement UnleashClientOpti::isCampFeatureEnabled(const std::uint32_t featureId,
+                                                                      std::string_view campaignId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
+        return {false, false};
     }
     return m_snapshotStore->evaluateBoundCampFeature(featureId, m_boundSnapshotFlagIds, campaignId);
 }
 
-bool UnleashClientOpti::isPubCampFeatureEnabled(const std::uint32_t featureId,
-                                                std::string_view publisherId,
-                                                std::string_view campaignId) const {
+fastpath::FeatureEnablement UnleashClientOpti::isPubCampFeatureEnabled(const std::uint32_t featureId,
+                                                                       std::string_view publisherId,
+                                                                       std::string_view campaignId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
+        return {false, false};
     }
     return m_snapshotStore->evaluateBoundPubCampFeature(featureId, m_boundSnapshotFlagIds, publisherId,
-                                                        campaignId);
+                                                          campaignId);
 }
 
 std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
