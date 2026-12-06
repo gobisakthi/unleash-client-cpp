@@ -135,11 +135,13 @@ void murmurHash3X8632(const uint8_t *key, int len, uint32_t seed, uint32_t *out)
     *out = h1;
 }
 
-uint32_t normalizedMurmur3(const std::string &key, uint32_t modulus, uint32_t seed) {
+uint32_t normalizedMurmur3(std::string_view key, uint32_t modulus, uint32_t seed) {
     uint32_t murmur3Hash;
-    murmurHash3X8632(reinterpret_cast<const uint8_t *>(key.c_str()), static_cast<int>(key.length()), seed, &murmur3Hash);
+    murmurHash3X8632(reinterpret_cast<const uint8_t *>(key.data()), static_cast<int>(key.size()), seed,
+                     &murmur3Hash);
     murmur3Hash %= modulus;
     murmur3Hash += 1;
     return murmur3Hash;
 }
+
 }  // namespace unleash

@@ -1,0 +1,99 @@
+#ifndef UNLEASH_CLIENT_OPTI_H
+#define UNLEASH_CLIENT_OPTI_H
+
+#include "unleash/api/apiclient.h"
+#include "unleash/context.h"
+#include "unleash/export.h"
+#include "unleash/fastpath/snapshotstore.h"
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace unleash {
+
+class UnleashClientOptiBuilder;
+
+/**
+ * @brief Optimized Unleash client for high-throughput AdServer evaluation.
+ *
+ * Uses a lock-free active/passive feature snapshot on the request path. Background refresh updates
+ * the passive buffer and publishes atomically. Does not replace @ref UnleashClient; use @ref isEnabledOpti
+ * instead of @ref UnleashClient::isEnabled when this client is adopted.
+ */
+class UNLEASH_EXPORT UnleashClientOpti {
+public:
+    friend class UnleashClientOptiBuilder;
+
+    ~UnleashClientOpti();
+    UnleashClientOpti(const UnleashClientOpti &) = delete;
+    UnleashClientOpti &operator=(const UnleashClientOpti &) = delete;
+    UnleashClientOpti(UnleashClientOpti &&) = delete;
+    UnleashClientOpti &operator=(UnleashClientOpti &&) = delete;
+
+    static UnleashClientOptiBuilder create(std::string name, std::string url);
+
+    void initializeClient();
+
+    /** @return @c true after a successful @ref initializeClient() with a published feature snapshot. */
+    [[nodiscard]] bool isInitialized() const { return m_isInitialized.load(std::memory_order_acquire); }
+
+    /**
+     * @brief Fast path: publisher/campaign (and other) targeting plus rollout %, no mutex on read.
+     * @param flag Feature toggle name.
+     * @param context Evaluation context; set @c properties (e.g. @c publisher_id, @c campaign_id).
+     *        Rollout % uses an internal per-invocation salt; callers do not need @c request_id.
+     *        Optional @c request_id makes rollout sticky for repeated evaluations with the same id.
+     * @return @c false when the client is not initialized; otherwise the flag evaluation result.
+     */
+    bool isEnabledOpti(const std::string &flag, const Context &context) const;
+
+    /**
+     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue when the flag is unknown.
+     * @return @c false when the client is not initialized.
+     */
+    bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
+
+private:
+    UnleashClientOpti(std::string name, std::string url);
+    void periodicTask();
+    bool loadFeaturesFromCache();
+    bool saveFeaturestoCache(const std::string &features) const;
+
+    std::string m_name;
+    std::string m_url;
+    std::string m_instanceId;
+    std::string m_authentication;
+    bool m_registration = false;
+    std::string m_cacheFilePath;
+    unsigned int m_refreshInterval = 15000;
+    std::thread m_thread;
+    std::atomic<bool> m_stopThread{false};
+    std::atomic<bool> m_isInitialized{false};
+    std::mutex m_initMutex;
+    fastpath::SnapshotStore m_snapshotStore;
+    std::shared_ptr<ApiClient> m_apiClient;
+    static constexpr unsigned int k_pollInterval = 500;
+};
+
+class UNLEASH_EXPORT UnleashClientOptiBuilder {
+public:
+    explicit UnleashClientOptiBuilder(std::string appName, std::string url);
+
+    UnleashClientOpti build() { return std::move(client); }
+
+    UnleashClientOptiBuilder &instanceId(std::string instanceId);
+    UnleashClientOptiBuilder &refreshInterval(unsigned int refreshInterval);
+    UnleashClientOptiBuilder &apiClient(std::shared_ptr<ApiClient> apiClient);
+    UnleashClientOptiBuilder &authentication(std::string authentication);
+    UnleashClientOptiBuilder &registration(bool registration);
+    UnleashClientOptiBuilder &cacheFilePath(std::string cacheFilePath);
+
+private:
+    UnleashClientOpti client;
+};
+
+}  // namespace unleash
+
+#endif  // UNLEASH_CLIENT_OPTI_H

@@ -14,7 +14,9 @@ add_library(
         strategies/gradualrolloutuserid.cpp
         strategies/gradualrolloutsessionid.cpp
         strategies/gradualrolloutrandom.cpp
-        variants/variant.cpp)
+        variants/variant.cpp
+        fastpath/snapshotstore.cpp
+        unleashclientopti.cpp)
 
 add_library(unleash::unleash ALIAS unleash)
 target_include_directories(
@@ -31,5 +33,14 @@ set_target_properties(unleash PROPERTIES VERSION ${unleash_VERSION}
         SOVERSION ${unleash_VERSION_MAJOR})
 
 target_compile_features(unleash PUBLIC cxx_std_17)
+
+# Explicit Release optimizations (coverage builds force -O0 in test/CMakeLists.txt).
+if(NOT ENABLE_TEST_COVERAGE)
+    if(MSVC)
+        target_compile_options(unleash PRIVATE $<$<CONFIG:Release>:/O2>)
+    else()
+        target_compile_options(unleash PRIVATE $<$<CONFIG:Release>:-O3>)
+    endif()
+endif()
 
 

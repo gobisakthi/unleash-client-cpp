@@ -6,13 +6,13 @@
 //-----------------------------------------------------------------------------
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace unleash {
 
 void murmurHash3X8632(const uint8_t *key, int len, uint32_t seed, uint32_t *out);
 
-uint32_t normalizedMurmur3(const std::string &key, uint32_t modulus = 100, uint32_t seed = 0);
-
+uint32_t normalizedMurmur3(std::string_view key, uint32_t modulus = 100, uint32_t seed = 0);
 
 }  // namespace unleash
 
