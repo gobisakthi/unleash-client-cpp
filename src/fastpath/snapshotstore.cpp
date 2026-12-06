@@ -69,6 +69,18 @@ const char kCampaignIdField[] = "campaign_id";
     return {};
 }
 
+[[nodiscard]] bool valueInConstraintSet(const ValueSet &values, std::string_view value) {
+    if (values.size() == 1) {
+        return *values.begin() == value;
+    }
+    for (const auto &candidate : values) {
+        if (candidate == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] bool meetsInConstraint(const InConstraint &constraint, const Context &context) {
     if (constraint.values.empty()) {
         return true;
@@ -77,12 +89,7 @@ const char kCampaignIdField[] = "campaign_id";
     if (value.empty()) {
         return false;
     }
-    for (const auto &candidate : constraint.values) {
-        if (candidate == value) {
-            return true;
-        }
-    }
-    return false;
+    return valueInConstraintSet(constraint.values, value);
 }
 
 [[nodiscard]] bool meetsAllConstraints(const StrategyRule &rule, const Context &context) {
@@ -229,12 +236,7 @@ thread_local std::string t_stickinessKey;
     if (value.empty()) {
         return false;
     }
-    for (const auto &candidate : constraint.values) {
-        if (candidate == value) {
-            return true;
-        }
-    }
-    return false;
+    return valueInConstraintSet(constraint.values, value);
 }
 
 [[nodiscard]] bool meetsAllConstraintsPubCamp(const StrategyRule &rule, std::string_view publisherId,
@@ -397,15 +399,6 @@ std::optional<std::uint32_t> FeatureIndex::flagIdForName(std::string_view flagNa
     return std::nullopt;
 }
 
-FlagEval FeatureIndex::evaluate(std::string_view flagName, const Context &context,
-                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
-    const auto flagId = flagIdForName(flagName);
-    if (!flagId || *flagId >= flagsById.size()) {
-        return {};
-    }
-    return evaluateCompiled(flagsById[*flagId], context, rolloutInvocationSalt);
-}
-
 FlagEval FeatureIndex::evaluate(OptiFlagHandle handle, const Context &context,
                                  std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
     if (!handle.valid() || handle.snapshotGeneration != snapshotGeneration ||
@@ -435,25 +428,51 @@ FlagEval FeatureIndex::evaluatePublisherCampaign(OptiFlagHandle handle, std::str
                                    rolloutInvocationSalt);
 }
 
-FlagEval FeatureIndex::evaluatePublisher(std::string_view flagName, std::string_view publisherId,
-                                         std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
-    const auto flagId = flagIdForName(flagName);
-    if (!flagId || *flagId >= flagsById.size()) {
+FlagEval FeatureIndex::evaluateById(const std::uint32_t flagId, const Context &context,
+                                    std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (flagId >= flagsById.size()) {
         return {};
     }
-    return evaluateCompiledPubCamp(flagsById[*flagId], publisherId, {}, false, rolloutInvocationSalt);
+    return evaluateCompiled(flagsById[flagId], context, rolloutInvocationSalt);
 }
 
-FlagEval FeatureIndex::evaluatePublisherCampaign(std::string_view flagName, std::string_view publisherId,
-                                                 std::string_view campaignId,
-                                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
-    const auto flagId = flagIdForName(flagName);
-    if (!flagId || *flagId >= flagsById.size()) {
+FlagEval FeatureIndex::evaluateByIdPublisher(const std::uint32_t flagId, std::string_view publisherId,
+                                             std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (flagId >= flagsById.size()) {
         return {};
     }
-    return evaluateCompiledPubCamp(flagsById[*flagId], publisherId, campaignId, true,
+    return evaluateCompiledPubCamp(flagsById[flagId], publisherId, {}, false, rolloutInvocationSalt);
+}
+
+FlagEval FeatureIndex::evaluateByIdPublisherCampaign(const std::uint32_t flagId,
+                                                     std::string_view publisherId,
+                                                     std::string_view campaignId,
+                                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const {
+    if (flagId >= flagsById.size()) {
+        return {};
+    }
+    return evaluateCompiledPubCamp(flagsById[flagId], publisherId, campaignId, true,
                                    rolloutInvocationSalt);
 }
+
+namespace {
+
+[[nodiscard]] bool evalToBool(const FlagEval &eval) { return eval.known && eval.enabled; }
+
+[[nodiscard]] std::optional<std::uint32_t> boundSnapshotFlagId(
+        std::uint32_t appFeatureId, const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+        const FeatureIndex &index) {
+    if (appFeatureId >= boundSnapshotFlagIds.size()) {
+        return std::nullopt;
+    }
+    const std::uint32_t flagId = boundSnapshotFlagIds[appFeatureId];
+    if (flagId == OptiFlagHandle::kInvalidId || flagId >= index.flagsById.size()) {
+        return std::nullopt;
+    }
+    return flagId;
+}
+
+}  // namespace
 
 SnapshotStore::SnapshotStore() {
     auto empty = std::make_shared<FeatureIndex>();
@@ -490,23 +509,6 @@ bool SnapshotStore::updateFromFeaturesJson(std::string_view featuresJson) {
     return publishCompiledIndex(parseFeaturesJson(featuresJson)).has_value();
 }
 
-bool SnapshotStore::isEnabledOpti(std::string_view flagName, const Context &context) const {
-    return isEnabledOpti(flagName, context, false);
-}
-
-bool SnapshotStore::isEnabledOpti(std::string_view flagName, const Context &context, bool defaultValue) const {
-    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
-    const auto &index = m_snapshots[idx];
-    if (!index) {
-        return defaultValue;
-    }
-    const FlagEval eval = index->evaluate(flagName, context, m_rolloutInvocationSalt);
-    if (!eval.known) {
-        return defaultValue;
-    }
-    return eval.enabled;
-}
-
 OptiFlagHandle SnapshotStore::bindFlag(std::string_view flagName) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
@@ -520,87 +522,91 @@ OptiFlagHandle SnapshotStore::bindFlag(std::string_view flagName) const {
     return OptiFlagHandle{*flagId, index->snapshotGeneration};
 }
 
-bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, const Context &context) const {
-    return isEnabledOpti(handle, context, false);
+bool SnapshotStore::isEnabledOpti(const std::uint32_t flagId) const {
+    static const Context kEmptyContext;
+    return isEnabledOpti(flagId, kEmptyContext);
 }
 
-bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, const Context &context, bool /*defaultValue*/) const {
-    if (!handle.valid()) {
-        return false;
-    }
+bool SnapshotStore::isEnabledOpti(const std::uint32_t flagId, const Context &context) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
         return false;
     }
-    const FlagEval eval = index->evaluate(handle, context, m_rolloutInvocationSalt);
-    if (!eval.known) {
-        // Stale generation or out-of-range id after refresh — fail closed; re-bind handles.
-        return false;
-    }
-    return eval.enabled;
+    return evalToBool(index->evaluateById(flagId, context, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId) const {
-    if (!handle.valid()) {
-        return false;
-    }
+bool SnapshotStore::isEnabledOpti(const std::uint32_t flagId, std::string_view publisherId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
         return false;
     }
-    const FlagEval eval = index->evaluatePublisher(handle, publisherId, m_rolloutInvocationSalt);
-    if (!eval.known) {
-        return false;
-    }
-    return eval.enabled;
+    return evalToBool(index->evaluateByIdPublisher(flagId, publisherId, m_rolloutInvocationSalt));
 }
 
-bool SnapshotStore::isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId,
-                                   std::string_view campaignId) const {
-    if (!handle.valid()) {
-        return false;
-    }
-    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
-    const auto &index = m_snapshots[idx];
-    if (!index) {
-        return false;
-    }
-    const FlagEval eval =
-            index->evaluatePublisherCampaign(handle, publisherId, campaignId, m_rolloutInvocationSalt);
-    if (!eval.known) {
-        return false;
-    }
-    return eval.enabled;
-}
-
-bool SnapshotStore::isEnabledOpti(std::string_view flagName, std::string_view publisherId) const {
-    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
-    const auto &index = m_snapshots[idx];
-    if (!index) {
-        return false;
-    }
-    const FlagEval eval = index->evaluatePublisher(flagName, publisherId, m_rolloutInvocationSalt);
-    if (!eval.known) {
-        return false;
-    }
-    return eval.enabled;
-}
-
-bool SnapshotStore::isEnabledOpti(std::string_view flagName, std::string_view publisherId,
+bool SnapshotStore::isEnabledOpti(const std::uint32_t flagId, std::string_view publisherId,
                                   std::string_view campaignId) const {
     const std::uint32_t idx = m_active.load(std::memory_order_acquire);
     const auto &index = m_snapshots[idx];
     if (!index) {
         return false;
     }
-    const FlagEval eval =
-            index->evaluatePublisherCampaign(flagName, publisherId, campaignId, m_rolloutInvocationSalt);
-    if (!eval.known) {
+    return evalToBool(
+            index->evaluateByIdPublisherCampaign(flagId, publisherId, campaignId, m_rolloutInvocationSalt));
+}
+
+bool SnapshotStore::evaluateAppFeature(const std::uint32_t appFeatureId,
+                                       const std::vector<std::uint32_t> &boundSnapshotFlagIds) const {
+    static const Context kEmptyContext;
+    return evaluateAppFeature(appFeatureId, boundSnapshotFlagIds, kEmptyContext);
+}
+
+bool SnapshotStore::evaluateAppFeature(const std::uint32_t appFeatureId,
+                                       const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                       const Context &context) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
         return false;
     }
-    return eval.enabled;
+    const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
+    if (!flagId) {
+        return false;
+    }
+    return evalToBool(index->evaluateById(*flagId, context, m_rolloutInvocationSalt));
+}
+
+bool SnapshotStore::evaluateAppFeature(const std::uint32_t appFeatureId,
+                                       const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                       std::string_view publisherId) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
+    if (!flagId) {
+        return false;
+    }
+    return evalToBool(index->evaluateByIdPublisher(*flagId, publisherId, m_rolloutInvocationSalt));
+}
+
+bool SnapshotStore::evaluateAppFeature(const std::uint32_t appFeatureId,
+                                       const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                       std::string_view publisherId,
+                                       std::string_view campaignId) const {
+    const std::uint32_t idx = m_active.load(std::memory_order_acquire);
+    const auto &index = m_snapshots[idx];
+    if (!index) {
+        return false;
+    }
+    const auto flagId = boundSnapshotFlagId(appFeatureId, boundSnapshotFlagIds, *index);
+    if (!flagId) {
+        return false;
+    }
+    return evalToBool(index->evaluateByIdPublisherCampaign(*flagId, publisherId, campaignId,
+                                                           m_rolloutInvocationSalt));
 }
 
 std::uint32_t SnapshotStore::activeSnapshotGeneration() const {

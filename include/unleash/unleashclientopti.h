@@ -5,16 +5,14 @@
 #include "unleash/context.h"
 #include "unleash/export.h"
 #include "unleash/fastpath/snapshotstore.h"
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
+#include <vector>
 
 namespace unleash {
 
@@ -23,11 +21,9 @@ class UnleashClientOptiBuilder;
 /**
  * @brief Optimized Unleash client for high-throughput AdServer evaluation.
  *
- * Uses lock-free active/passive buffers for the feature snapshot and the string→handle cache on the request
- * path. Background refresh parses JSON off the hot path, then publishes the snapshot and handle map to the same
- * passive slot and flips both active indices together. Does not replace @ref UnleashClient;
- * use @ref isEnabledOpti
- * instead of @ref UnleashClient::isEnabled when this client is adopted.
+ * Application integer feature ids are bound to Unleash toggle names once at startup.
+ * After each snapshot refresh (active/passive flip), bindings are re-resolved internally by name.
+ * Request paths use only @c std::uint32_t feature ids — no per-request flag name lookup.
  */
 class UNLEASH_EXPORT UnleashClientOpti {
 public:
@@ -43,77 +39,34 @@ public:
 
     void initializeClient();
 
-    /** @return @c true after a successful @ref initializeClient() with a published feature snapshot. */
     [[nodiscard]] bool isInitialized() const { return m_isInitialized.load(std::memory_order_acquire); }
 
     /**
-     * @brief Evaluates by feature name via the snapshot open-address name→id index (no app-side handle).
-     * @param flag Feature toggle name.
-     * @param context Evaluation context; set @c properties (e.g. @c publisher_id, @c campaign_id).
-     *        Rollout % uses an internal per-invocation salt; callers do not need @c request_id.
-     *        Optional @c request_id makes rollout sticky for repeated evaluations with the same id.
-     * @return @c false when the client is not initialized; otherwise the flag evaluation result.
+     * @brief Maps @p appFeatureId to @p unleashFeatureName (open-address resolve at bind time only).
+     * @return @c false when not initialized or the Unleash name is unknown.
      */
-    bool isEnabledOpti(const std::string &flag, const Context &context) const;
+    bool bindFeatureId(std::uint32_t appFeatureId, std::string_view unleashFeatureName);
 
-    /**
-     * @brief Same as isEnabledOpti(flag, context) but returns @p defaultValue when the flag is unknown.
-     * @return @c false when the client is not initialized.
-     */
-    bool isEnabledOpti(const std::string &flag, const Context &context, bool defaultValue) const;
+    /** @brief Evaluates using an empty @ref Context (strategies without properties / global rollout). */
+    bool isEnabledOpti(std::uint32_t featureId) const;
 
-    /**
-     * @brief Resolves a flag name to a handle (optional).
-     * String-name overloads bind lazily on first use; refresh publishes a full passive handle-cache buffer.
-     */
-    [[nodiscard]] fastpath::OptiFlagHandle bindFlag(std::string_view flag) const;
+    bool isEnabledOpti(std::uint32_t featureId, const Context &context) const;
 
-    /** @brief Hot path: no flag name hash/alloc when using a @ref bindFlag handle. */
-    bool isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context) const;
+    /** @brief @c publisher_id fast path (see @ref fastpath::SnapshotStore::isEnabledOpti). */
+    bool isEnabledOpti(std::uint32_t featureId, std::string_view publisherId) const;
 
-    /**
-     * @brief Same as handle overload; @p defaultValue is ignored (invalid/stale handles return @c false).
-     */
-    bool isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context, bool defaultValue) const;
-
-    /** @brief Hot path: @c publisher_id only (see @ref fastpath::SnapshotStore::isEnabledOpti). */
-    bool isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId) const;
-
-    /** @brief Hot path: @c publisher_id + @c campaign_id (no @c Context @c properties map). */
-    bool isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId,
+    bool isEnabledOpti(std::uint32_t featureId, std::string_view publisherId,
                        std::string_view campaignId) const;
 
-    /**
-     * @brief AdServer API: flag name + @c publisher_id (internal open-address name→id on the snapshot).
-     */
-    bool isEnabledOpti(std::string_view flag, std::string_view publisherId) const;
-
-    /**
-     * @brief AdServer API: flag name + pub/camp; same snapshot lookup as handle path without app-side @ref bindFlag.
-     * Unknown flag names fail closed (@c false).
-     */
-    bool isEnabledOpti(std::string_view flag, std::string_view publisherId,
-                       std::string_view campaignId) const;
-
-    /** @copydoc fastpath::SnapshotStore::activeSnapshotGeneration */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
 private:
-    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle, fastpath::StringHash,
-                                              std::equal_to<>>;
-
     UnleashClientOpti(std::string name, std::string url);
     void periodicTask();
     bool loadFeaturesFromCache();
     bool saveFeaturestoCache(const std::string &features) const;
     [[nodiscard]] bool applyFeaturesFromJson(std::string_view featuresJson);
-    void publishSnapshotAndHandleCache(std::unique_ptr<fastpath::FeatureIndex> built);
-    /** Best-effort; never blocks callers (used after live @ref bindFlag on cache miss/stale). */
-    void tryUpsertCachedHandle(std::string_view flag, fastpath::OptiFlagHandle handle) const;
-    [[nodiscard]] const FlagHandleCache *activeFlagHandleCachePtr() const;
-    [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
-    /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
-    [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
+    void refreshFeatureBindings(const fastpath::FeatureIndex &index);
 
     std::string m_name;
     std::string m_url;
@@ -127,9 +80,9 @@ private:
     std::atomic<bool> m_isInitialized{false};
     std::mutex m_initMutex;
     std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
-    mutable std::mutex m_flagHandleCacheUpdateMutex;
-    mutable std::array<std::shared_ptr<const FlagHandleCache>, 2> m_flagHandleCaches{};
-    mutable std::atomic<std::uint32_t> m_activeFlagHandleCache{0};
+    std::mutex m_bindMutex;
+    std::vector<std::uint32_t> m_boundSnapshotFlagIds;
+    std::vector<std::string> m_featureBindingNames;
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
 };

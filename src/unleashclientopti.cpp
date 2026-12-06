@@ -3,7 +3,6 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -49,11 +48,7 @@ UnleashClientOptiBuilder &UnleashClientOptiBuilder::cacheFilePath(std::string ca
 UnleashClientOpti::UnleashClientOpti(std::string name, std::string url)
     : m_name(std::move(name)),
       m_url(std::move(url)),
-      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()) {
-    const auto empty = std::make_shared<FlagHandleCache>();
-    m_flagHandleCaches[0] = empty;
-    m_flagHandleCaches[1] = empty;
-}
+      m_snapshotStore(std::make_unique<fastpath::SnapshotStore>()) {}
 
 UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
     : m_name(std::move(other.m_name)),
@@ -67,14 +62,9 @@ UnleashClientOpti::UnleashClientOpti(UnleashClientOpti &&other) noexcept
       m_stopThread(other.m_stopThread.load()),
       m_isInitialized(other.m_isInitialized.load()),
       m_snapshotStore(std::move(other.m_snapshotStore)),
+      m_boundSnapshotFlagIds(std::move(other.m_boundSnapshotFlagIds)),
+      m_featureBindingNames(std::move(other.m_featureBindingNames)),
       m_apiClient(std::move(other.m_apiClient)) {
-    m_flagHandleCaches = other.m_flagHandleCaches;
-    m_activeFlagHandleCache.store(other.m_activeFlagHandleCache.load(std::memory_order_relaxed),
-                                  std::memory_order_relaxed);
-    const auto empty = std::make_shared<FlagHandleCache>();
-    other.m_flagHandleCaches[0] = empty;
-    other.m_flagHandleCaches[1] = empty;
-    other.m_activeFlagHandleCache.store(0, std::memory_order_relaxed);
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
 }
@@ -98,13 +88,8 @@ UnleashClientOpti &UnleashClientOpti::operator=(UnleashClientOpti &&other) noexc
     m_stopThread.store(other.m_stopThread.load());
     m_isInitialized.store(other.m_isInitialized.load());
     m_snapshotStore = std::move(other.m_snapshotStore);
-    m_flagHandleCaches = other.m_flagHandleCaches;
-    m_activeFlagHandleCache.store(other.m_activeFlagHandleCache.load(std::memory_order_relaxed),
-                                  std::memory_order_relaxed);
-    const auto empty = std::make_shared<FlagHandleCache>();
-    other.m_flagHandleCaches[0] = empty;
-    other.m_flagHandleCaches[1] = empty;
-    other.m_activeFlagHandleCache.store(0, std::memory_order_relaxed);
+    m_boundSnapshotFlagIds = std::move(other.m_boundSnapshotFlagIds);
+    m_featureBindingNames = std::move(other.m_featureBindingNames);
     m_apiClient = std::move(other.m_apiClient);
     other.m_isInitialized.store(false, std::memory_order_relaxed);
     other.m_stopThread.store(true, std::memory_order_relaxed);
@@ -176,53 +161,70 @@ void UnleashClientOpti::periodicTask() {
     }
 }
 
-bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &context) const {
-    return isEnabledOpti(flag, context, false);
-}
-
-bool UnleashClientOpti::isEnabledOpti(const std::string &flag, const Context &context,
-                                      bool defaultValue) const {
+bool UnleashClientOpti::bindFeatureId(const std::uint32_t appFeatureId,
+                                      std::string_view unleashFeatureName) {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(flag, context, defaultValue);
-}
-
-fastpath::OptiFlagHandle UnleashClientOpti::bindFlag(std::string_view flag) const {
-    if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return {};
+    std::lock_guard bindLock(m_bindMutex);
+    const auto resolved = m_snapshotStore->bindFlag(unleashFeatureName);
+    if (!resolved.valid()) {
+        return false;
     }
-    if (const auto handle = resolveFlagHandle(flag); handle.has_value()) {
-        return *handle;
+    const std::size_t slot = static_cast<std::size_t>(appFeatureId) + 1;
+    if (m_boundSnapshotFlagIds.size() < slot) {
+        m_boundSnapshotFlagIds.resize(slot, fastpath::OptiFlagHandle::kInvalidId);
+        m_featureBindingNames.resize(slot);
     }
-    return {};
+    m_featureBindingNames[appFeatureId] = unleashFeatureName;
+    m_boundSnapshotFlagIds[appFeatureId] = resolved.id;
+    return true;
 }
 
-bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context) const {
-    return isEnabledOpti(handle, context, false);
+void UnleashClientOpti::refreshFeatureBindings(const fastpath::FeatureIndex &index) {
+    for (std::size_t i = 0; i < m_featureBindingNames.size(); ++i) {
+        const std::string &name = m_featureBindingNames[i];
+        if (name.empty()) {
+            continue;
+        }
+        const auto flagId = index.flagIdForName(name);
+        if (!flagId) {
+            m_boundSnapshotFlagIds[i] = fastpath::OptiFlagHandle::kInvalidId;
+            continue;
+        }
+        m_boundSnapshotFlagIds[i] = *flagId;
+    }
 }
 
-bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, const Context &context,
-                                      bool defaultValue) const {
+bool UnleashClientOpti::isEnabledOpti(const std::uint32_t featureId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(handle, context, defaultValue);
+    return m_snapshotStore->evaluateAppFeature(featureId, m_boundSnapshotFlagIds);
 }
 
-bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId) const {
+bool UnleashClientOpti::isEnabledOpti(const std::uint32_t featureId, const Context &context) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(handle, publisherId);
+    return m_snapshotStore->evaluateAppFeature(featureId, m_boundSnapshotFlagIds, context);
 }
 
-bool UnleashClientOpti::isEnabledOpti(fastpath::OptiFlagHandle handle, std::string_view publisherId,
+bool UnleashClientOpti::isEnabledOpti(const std::uint32_t featureId,
+                                      std::string_view publisherId) const {
+    if (!m_isInitialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    return m_snapshotStore->evaluateAppFeature(featureId, m_boundSnapshotFlagIds, publisherId);
+}
+
+bool UnleashClientOpti::isEnabledOpti(const std::uint32_t featureId, std::string_view publisherId,
                                       std::string_view campaignId) const {
     if (!m_isInitialized.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_snapshotStore->isEnabledOpti(handle, publisherId, campaignId);
+    return m_snapshotStore->evaluateAppFeature(featureId, m_boundSnapshotFlagIds, publisherId,
+                                               campaignId);
 }
 
 std::uint32_t UnleashClientOpti::activeSnapshotGeneration() const {
@@ -237,96 +239,14 @@ bool UnleashClientOpti::applyFeaturesFromJson(std::string_view featuresJson) {
     if (!built) {
         return false;
     }
-    publishSnapshotAndHandleCache(std::move(built));
-    return true;
-}
-
-void UnleashClientOpti::publishSnapshotAndHandleCache(std::unique_ptr<fastpath::FeatureIndex> built) {
-    std::lock_guard cacheLock(m_flagHandleCacheUpdateMutex);
-    (void)m_snapshotStore->publishCompiledIndex(
-            std::move(built),
-            [this](const std::uint32_t passiveSlot, const fastpath::FeatureIndex &index) {
-                auto cache = std::make_shared<FlagHandleCache>();
-                cache->reserve(index.flagNamesById.size());
-                for (std::uint32_t flagId = 0; flagId < index.flagNamesById.size(); ++flagId) {
-                    cache->emplace(index.flagNamesById[flagId],
-                                   fastpath::OptiFlagHandle{flagId, index.snapshotGeneration});
-                }
-                m_flagHandleCaches[passiveSlot] = std::move(cache);
-            },
-            [this](const std::uint32_t passiveSlot) {
-                m_activeFlagHandleCache.store(passiveSlot, std::memory_order_release);
-            });
-}
-
-auto UnleashClientOpti::activeFlagHandleCachePtr() const -> const FlagHandleCache * {
-    const std::uint32_t cacheSlot = m_activeFlagHandleCache.load(std::memory_order_acquire);
-    const auto &cache = m_flagHandleCaches[cacheSlot];
-    return cache ? cache.get() : nullptr;
-}
-
-std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::findCachedHandle(std::string_view flag) const {
-    const auto *cache = activeFlagHandleCachePtr();
-    if (cache == nullptr || cache->empty()) {
-        return std::nullopt;
-    }
-    // C++17/GCC 11: unordered_map has no heterogeneous find; reuse a thread_local key buffer.
-    thread_local std::string lookupKey;
-    lookupKey.assign(flag.data(), flag.size());
-    const auto handleIt = cache->find(lookupKey);
-    if (handleIt == cache->end()) {
-        return std::nullopt;
-    }
-    return handleIt->second;
-}
-
-void UnleashClientOpti::tryUpsertCachedHandle(std::string_view flag,
-                                               fastpath::OptiFlagHandle handle) const {
-    std::unique_lock updateLock(m_flagHandleCacheUpdateMutex, std::try_to_lock);
-    if (!updateLock.owns_lock()) {
-        return;
-    }
-    const std::uint32_t active = m_activeFlagHandleCache.load(std::memory_order_relaxed);
-    auto writable = std::make_shared<FlagHandleCache>();
-    if (const auto &existing = m_flagHandleCaches[active]) {
-        *writable = *existing;
-    }
-    writable->insert_or_assign(std::string(flag), handle);
-    const std::uint32_t passive = 1u - active;
-    m_flagHandleCaches[passive] = std::shared_ptr<const FlagHandleCache>(std::move(writable));
-    m_activeFlagHandleCache.store(passive, std::memory_order_release);
-}
-
-std::optional<fastpath::OptiFlagHandle> UnleashClientOpti::resolveFlagHandle(std::string_view flag) const {
-    if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return std::nullopt;
-    }
-    if (const auto cached = findCachedHandle(flag); cached.has_value()) {
-        if (cached->snapshotGeneration == m_snapshotStore->activeSnapshotGeneration()) {
-            return cached;
-        }
-    }
-    const auto bound = m_snapshotStore->bindFlag(flag);
-    if (!bound.valid()) {
-        return std::nullopt;
-    }
-    tryUpsertCachedHandle(flag, bound);
-    return bound;
-}
-
-bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId) const {
-    if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
-    }
-    return m_snapshotStore->isEnabledOpti(flag, publisherId);
-}
-
-bool UnleashClientOpti::isEnabledOpti(std::string_view flag, std::string_view publisherId,
-                                      std::string_view campaignId) const {
-    if (!m_isInitialized.load(std::memory_order_acquire)) {
-        return false;
-    }
-    return m_snapshotStore->isEnabledOpti(flag, publisherId, campaignId);
+    std::lock_guard bindLock(m_bindMutex);
+    return m_snapshotStore
+            ->publishCompiledIndex(std::move(built),
+                                   [this](std::uint32_t /*passiveSlot*/,
+                                          const fastpath::FeatureIndex &index) {
+                                       refreshFeatureBindings(index);
+                                   })
+            .has_value();
 }
 
 bool UnleashClientOpti::loadFeaturesFromCache() {

@@ -60,8 +60,8 @@ struct FlagEval {
 /**
  * @brief Pre-resolved feature id for the lock-free hot path (no per-call flag name lookup).
  *
- * Obtain from @ref SnapshotStore::bindFlag or @ref UnleashClientOpti::bindFlag after init.
- * After a configuration refresh, @ref snapshotGeneration no longer matches; re-bind handles.
+ * Obtain from @ref SnapshotStore::bindFlag at feature-id bind time (startup / after refresh).
+ * Used by @ref SnapshotStore::bindFlag; prefer dense @c std::uint32_t ids on the request path.
  */
 struct OptiFlagHandle {
     static constexpr std::uint32_t kInvalidId = UINT32_MAX;
@@ -101,9 +101,6 @@ struct FeatureIndex {
 
     [[nodiscard]] std::optional<std::uint32_t> flagIdForName(std::string_view flagName) const;
 
-    [[nodiscard]] FlagEval evaluate(std::string_view flagName, const Context &context,
-                                    std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
-
     [[nodiscard]] FlagEval evaluate(OptiFlagHandle handle, const Context &context,
                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 
@@ -116,12 +113,16 @@ struct FeatureIndex {
                                                      std::string_view campaignId,
                                                      std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 
-    [[nodiscard]] FlagEval evaluatePublisher(std::string_view flagName, std::string_view publisherId,
-                                             std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+    /** @brief Dense-index evaluators (no @ref OptiFlagHandle generation check). */
+    [[nodiscard]] FlagEval evaluateById(std::uint32_t flagId, const Context &context,
+                                        std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 
-    [[nodiscard]] FlagEval evaluatePublisherCampaign(std::string_view flagName, std::string_view publisherId,
-                                                     std::string_view campaignId,
-                                                     std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+    [[nodiscard]] FlagEval evaluateByIdPublisher(std::uint32_t flagId, std::string_view publisherId,
+                                                 std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
+
+    [[nodiscard]] FlagEval evaluateByIdPublisherCampaign(std::uint32_t flagId, std::string_view publisherId,
+                                                         std::string_view campaignId,
+                                                         std::atomic<std::uint64_t> &rolloutInvocationSalt) const;
 };
 
 /**
@@ -154,43 +155,42 @@ public:
     /// @return @c true when JSON was parsed and a new snapshot was published.
     [[nodiscard]] bool updateFromFeaturesJson(std::string_view featuresJson);
 
-    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, const Context &context) const;
+    /**
+     * @brief Evaluates compiled flag @p flagId (dense snapshot index). Unknown or out-of-range ids fail closed.
+     */
+    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId) const;
 
-    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, const Context &context, bool defaultValue) const;
+    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, const Context &context) const;
 
-    /** @brief Resolves @p flagName once against the active snapshot (string lookup; not on hot path). */
+    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, std::string_view publisherId) const;
+
+    [[nodiscard]] bool isEnabledOpti(std::uint32_t flagId, std::string_view publisherId,
+                                     std::string_view campaignId) const;
+
+    /**
+     * @brief One active-snapshot load: maps @p appFeatureId through @p boundSnapshotFlagIds then evaluates.
+     *        Binding table is refreshed before each snapshot flip (see @ref UnleashClientOpti).
+     */
+    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
+                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds) const;
+
+    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
+                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                          const Context &context) const;
+
+    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
+                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                          std::string_view publisherId) const;
+
+    [[nodiscard]] bool evaluateAppFeature(std::uint32_t appFeatureId,
+                                          const std::vector<std::uint32_t> &boundSnapshotFlagIds,
+                                          std::string_view publisherId,
+                                          std::string_view campaignId) const;
+
+    /** @brief Resolves a Unleash feature name at bind time (not for per-request use). */
     [[nodiscard]] OptiFlagHandle bindFlag(std::string_view flagName) const;
 
-    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, const Context &context) const;
-
-    /**
-     * @brief Handle-based evaluation; invalid or stale handles fail closed (@c false).
-     * @p defaultValue is ignored (handles always refer to a bound flag).
-     */
-    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, const Context &context, bool defaultValue) const;
-
-    /**
-     * @brief Hot path for Unleash @c publisher_id only (constraint @c contextName must be @c "publisher_id").
-     * Fails when the flag also has @c campaign_id or other IN constraints. Internal rollout salt only
-     * (no @c request_id sticky). Other fields: use @ref isEnabledOpti(OptiFlagHandle, const Context &).
-     */
-    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId) const;
-
-    /**
-     * @brief Hot path for @c "publisher_id" + @c "campaign_id" IN constraints only.
-     * Internal rollout salt only (no @c request_id). Other fields: use @c Context map overload.
-     */
-    [[nodiscard]] bool isEnabledOpti(OptiFlagHandle handle, std::string_view publisherId,
-                                     std::string_view campaignId) const;
-
-    /** @brief AdServer API: resolves @p flagName via @ref FeatureIndex::flagNameSlots then pub/camp eval. */
-    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, std::string_view publisherId) const;
-
-    /** @brief AdServer API: name lookup + pub/camp fast path (unknown names fail closed). */
-    [[nodiscard]] bool isEnabledOpti(std::string_view flagName, std::string_view publisherId,
-                                     std::string_view campaignId) const;
-
-    /** @brief Generation of the active snapshot; re-bind when it changes after refresh. */
+    /** @brief Generation of the active snapshot (increments on each successful publish). */
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
     /** @brief Active double-buffer slot (@c 0 or @c 1) for the published snapshot. */
