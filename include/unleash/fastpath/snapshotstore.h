@@ -61,7 +61,7 @@ struct FlagEval {
 };
 
 /**
- * @brief @c first: whether the feature evaluated enabled; @c second: @c true when rollout was 100% (no partial bucket).
+ * @brief @c first: enabled; @c second: @c true only when enabled and the winning strategy used @c rollout 100% (no partial bucket).
  */
 using FeatureEnablement = std::pair<bool, bool>;
 

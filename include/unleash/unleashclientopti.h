@@ -48,8 +48,8 @@ public:
     bool bindFeatureId(std::uint32_t appFeatureId, std::string_view unleashFeatureName);
 
     /**
-     * @brief @return @c {enabled, fullRollout} — @c fullRollout is @c true when the decision used @c rollout 100%
-     *         (no partial rollout bucket).
+     * @brief @return @c {enabled, fullRollout} — @c fullRollout is @c true only when @c enabled and the decision used
+     *         @c rollout 100% (no partial bucket).
      */
     [[nodiscard]] fastpath::FeatureEnablement isFeatureEnabled(std::uint32_t featureId) const;
 

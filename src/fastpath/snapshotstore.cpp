@@ -529,7 +529,7 @@ namespace {
     if (!eval.known) {
         return {false, false};
     }
-    return {eval.enabled, eval.fullRollout};
+    return {eval.enabled, eval.enabled && eval.fullRollout};
 }
 
 [[nodiscard]] constexpr FeatureEnablement kFeatureEnablementFalse{false, false};
