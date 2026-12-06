@@ -263,7 +263,7 @@ void UnleashClientOpti::publishSnapshotAndHandleCache(std::unique_ptr<fastpath::
             });
 }
 
-std::shared_ptr<const UnleashClientOpti::FlagHandleCache> UnleashClientOpti::activeFlagHandleCache() const {
+auto UnleashClientOpti::activeFlagHandleCache() const -> std::shared_ptr<const FlagHandleCache> {
     const std::uint32_t idx = m_activeFlagHandleCache.load(std::memory_order_acquire);
     return m_flagHandleCaches[idx];
 }

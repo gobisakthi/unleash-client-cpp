@@ -100,6 +100,8 @@ public:
     [[nodiscard]] std::uint32_t activeSnapshotGeneration() const;
 
 private:
+    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
+
     UnleashClientOpti(std::string name, std::string url);
     void periodicTask();
     bool loadFeaturesFromCache();
@@ -112,8 +114,6 @@ private:
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> findCachedHandle(std::string_view flag) const;
     /** Cached handle when fresh; otherwise live @ref bindFlag and store for subsequent calls. */
     [[nodiscard]] std::optional<fastpath::OptiFlagHandle> resolveFlagHandle(std::string_view flag) const;
-
-    using FlagHandleCache = std::unordered_map<std::string, fastpath::OptiFlagHandle>;
 
     std::string m_name;
     std::string m_url;
@@ -128,8 +128,8 @@ private:
     std::mutex m_initMutex;
     std::unique_ptr<fastpath::SnapshotStore> m_snapshotStore;
     mutable std::mutex m_flagHandleCacheUpdateMutex;
-    std::array<std::shared_ptr<const FlagHandleCache>, 2> m_flagHandleCaches{};
-    std::atomic<std::uint32_t> m_activeFlagHandleCache{0};
+    mutable std::array<std::shared_ptr<const FlagHandleCache>, 2> m_flagHandleCaches{};
+    mutable std::atomic<std::uint32_t> m_activeFlagHandleCache{0};
     std::shared_ptr<ApiClient> m_apiClient;
     static constexpr unsigned int k_pollInterval = 500;
 };
